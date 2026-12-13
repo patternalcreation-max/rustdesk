@@ -1742,12 +1742,17 @@ class FfiModel with ChangeNotifier {
       return;
     }
 
+    final previousLayout = _pi.platformAdditions['ruang_layout'];
     if (updateData.isEmpty) {
+      _pi.platformAdditions.remove('ruang_layout');
       _pi.platformAdditions.remove(kPlatformAdditionsRustDeskVirtualDisplays);
       _pi.platformAdditions.remove(kPlatformAdditionsAmyuniVirtualDisplays);
     } else {
       try {
         final updateJson = json.decode(updateData) as Map<String, dynamic>;
+        if (!updateJson.containsKey('ruang_layout')) {
+          _pi.platformAdditions.remove('ruang_layout');
+        }
         for (final key in updateJson.keys) {
           _pi.platformAdditions[key] = updateJson[key];
         }
@@ -1766,6 +1771,9 @@ class FfiModel with ChangeNotifier {
 
     cachedPeerData.peerInfo['platform_additions'] =
         json.encode(_pi.platformAdditions);
+    if (isIOS && previousLayout != _pi.platformAdditions['ruang_layout']) {
+      notifyListeners();
+    }
   }
 
   handleFollowCurrentDisplay(
@@ -2291,6 +2299,8 @@ class CanvasModel with ChangeNotifier {
   // after showing the soft keyboard.
   bool isMobileCanvasChanged = false;
   TabletViewport? _tabletViewport;
+  bool get tabletFullscreen => _tabletViewport?.fullscreen ?? false;
+  bool _workspaceAnchored = false;
 
   final ScrollController _horizontal = ScrollController();
   final ScrollController _vertical = ScrollController();
@@ -2364,7 +2374,9 @@ class CanvasModel with ChangeNotifier {
     double h = size.height - topToEdge - bottomToEdge;
     if (isMobile) {
       // Account for horizontal safe area insets on both orientations.
-      w = w - mediaData.padding.left - mediaData.padding.right;
+      if (!tabletFullscreen) {
+        w = w - mediaData.padding.left - mediaData.padding.right;
+      }
       // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
       // bottom overlay (e.g. key-help tools) so the canvas is not covered.
       h = h -
@@ -2375,7 +2387,7 @@ class CanvasModel with ChangeNotifier {
       //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
       //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
       final isPortrait = size.height > size.width;
-      if (isPortrait) {
+      if (isPortrait && !tabletFullscreen) {
         // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
         // so the remote image is not truncated, while keeping the bottom inset to avoid
         // introducing unnecessary blank space around the canvas.
@@ -2396,15 +2408,24 @@ class CanvasModel with ChangeNotifier {
   // mobile only
   double getAdjustY() {
     final bottom =
-        parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0;
+        parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0.0;
+    if (tabletFullscreen) return bottom;
     return max(bottom - MediaQueryData.fromView(ui.window).padding.top, 0);
   }
 
   updateSize() => _size = getSize();
 
   void setTabletViewport(TabletViewport? value) {
+    if (tabletFullscreen != (value?.fullscreen ?? false) ||
+        (tabletFullscreen && value?.size != _tabletViewport?.size)) {
+      // A delayed keyboard restore must not reapply the other dock geometry.
+      _timerMobileRestoreCanvasOffset?.cancel();
+      _offsetBeforeMobileSoftKeyboard = null;
+      _scaleBeforeMobileSoftKeyboard = null;
+    }
     _tabletViewport = value;
     if (value == null) {
+      _workspaceAnchored = false;
       _lastViewStyle = ViewStyle.defaultViewStyle();
       updateViewStyle();
     } else {
@@ -2418,10 +2439,21 @@ class CanvasModel with ChangeNotifier {
     final rect = parent.target?.ffiModel.rect;
     if (rect == null || rect.isEmpty || getSize() != tablet.size) return false;
     final view = tablet.transform(rect.size);
+    _workspaceAnchored = view.anchored;
     _size = tablet.size;
     _x = view.x;
     _y = view.y;
     _scale = view.scale;
+    // A cursor at the edge of the PC may disappear when switching from
+    // fit to fill. Reveal it locally without warping the Windows pointer.
+    if (tablet.fullscreen && !view.anchored) {
+      final cursor = parent.target?.cursorModel;
+      if (cursor != null &&
+          rect.contains(cursor.offset) &&
+          !cursor.getVisibleRect().contains(cursor.offset)) {
+        _moveToCenterCursor();
+      }
+    }
     _devicePixelRatio =
         WidgetsBinding.instance.platformDispatcher.views.first.devicePixelRatio;
     if (notify) notifyListeners();
@@ -2602,7 +2634,7 @@ class CanvasModel with ChangeNotifier {
 
   void moveDesktopMouse(double x, double y) {
     // A physical pointer must not pan the centered workspace off its anchor.
-    if (_tabletViewport?.inches != null) return;
+    if (_workspaceAnchored) return;
     if (size.width == 0 || size.height == 0) {
       return;
     }
@@ -2819,6 +2851,7 @@ class CanvasModel with ChangeNotifier {
 
   clear() {
     _tabletViewport = null;
+    _workspaceAnchored = false;
     _x = 0;
     _y = 0;
     _scale = 1.0;
@@ -3425,7 +3458,7 @@ class CursorModel with ChangeNotifier {
     // In mouse mode a one-finger drag normally pans the whole canvas as
     // the pointer crosses the center. Keep the two Windows panels in place.
     final anchored = !lastKeyboardIsVisible &&
-        parent.target?.canvasModel._tabletViewport?.inches != null;
+        parent.target?.canvasModel._workspaceAnchored == true;
     var cx = r.center.dx;
     var cy = r.center.dy;
     var tryMoveCanvasX = false;

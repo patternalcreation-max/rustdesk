@@ -90,20 +90,23 @@ class AdaptiveDisplay {
   Size get viewport => _viewport;
   AdaptiveMonitor? _initial;
   DisplayMode? _sent;
+  bool _fullscreen = false;
+  bool _projectedFullscreen = false;
   bool _keyboard = false;
   bool _paused = false;
   bool _disposed = false;
   Timer? _pending;
 
-  void observe(Size size, {required bool keyboard}) {
+  void observe(Size size, {required bool keyboard, bool fullscreen = false}) {
     if (_disposed || size.isEmpty || !size.isFinite) return;
     if (keyboard) {
       _keyboard = true;
       _pending?.cancel();
       return;
     }
-    if (!_keyboard && size == _viewport) return;
+    if (!_keyboard && size == _viewport && fullscreen == _fullscreen) return;
     _keyboard = false;
+    _fullscreen = fullscreen;
     _viewport = size;
     _schedule();
   }
@@ -115,10 +118,12 @@ class AdaptiveDisplay {
 
   void _schedule() {
     _pending?.cancel();
-    if (_disposed || _paused || _keyboard || mode == FitMode.off) return;
-    final delay = mode == FitMode.center
-        ? Duration.zero
-        : const Duration(milliseconds: 450);
+    if (_disposed || _paused || _keyboard) return;
+    final local = _fullscreen || _projectedFullscreen;
+    if (!local && mode == FitMode.off) return;
+    final delay = !local && mode == FitMode.resolution
+        ? const Duration(milliseconds: 450)
+        : Duration.zero;
     _pending = Timer(delay, _apply);
   }
 
@@ -151,15 +156,26 @@ class AdaptiveDisplay {
     if (_disposed || _keyboard || _paused || _viewport.isEmpty) return;
     validate();
     final screen = monitor();
-    if (screen == null || mode == FitMode.off) return;
+    final local = _fullscreen || _projectedFullscreen;
+    if (screen == null || (mode == FitMode.off && !_fullscreen)) {
+      if (_projectedFullscreen) {
+        _projectedFullscreen = false;
+        project(null);
+      }
+      return;
+    }
+    _projectedFullscreen = _fullscreen;
     project(
       TabletViewport(
         viewport,
         inches: mode == FitMode.center ? inches : null,
         portrait: portrait,
+        fullscreen: _fullscreen,
       ),
     );
-    if (mode != FitMode.resolution) return;
+    // Both directions of a dock toggle are local, even if the user previously
+    // enabled adaptive resolution for the visible workspace.
+    if (local || mode != FitMode.resolution) return;
     final next = screen.bestFit(viewport, textPercent);
     if (next == null || next == _sent || next == screen.current) return;
     _sent = next;
@@ -183,7 +199,10 @@ class AdaptiveDisplay {
     _mode = FitMode.off;
     _initial = null;
     _sent = null;
-    project(null);
+    _projectedFullscreen = _fullscreen && monitor() != null;
+    project(_projectedFullscreen
+        ? TabletViewport(viewport, fullscreen: true)
+        : null);
     if (!restore || last == null || last == before.current) return;
     final screen = monitor();
     if (screen != null && before.matches(screen) && screen.current == last) {

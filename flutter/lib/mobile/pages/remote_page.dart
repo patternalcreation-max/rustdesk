@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/adaptive_display.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_sync.dart';
 import 'package:flutter_hbb/mobile/widgets/adaptive_display_options.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
@@ -118,21 +119,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
-  late final _glide = RuangGlide(
-    allowed: () =>
+  bool _trackpadAllowed() =>
         mounted &&
         !gFFI.closed &&
         gFFI.id == widget.id &&
         gFFI.ffiModel.isPeerWindows &&
         gFFI.ffiModel.pi.isSet.value &&
         !gFFI.ffiModel.waitForFirstImage.value &&
-        !gFFI.ffiModel.touchMode &&
         !inputModel.isPhysicalMouse.value &&
         !inputModel.relativeMouseMode.value &&
         inputModel.keyboardPerm &&
         !inputModel.isViewOnly &&
         !inputModel.isViewCamera &&
-        !isSpecialHoldDragActive,
+        !isSpecialHoldDragActive;
+
+  late final _glide = RuangGlide(
+    allowed: () => _trackpadAllowed() && !gFFI.ffiModel.touchMode,
     move: (delta) => gFFI.cursorModel.updatePan(delta, Offset.zero, false),
   );
 
@@ -146,6 +148,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       height: target.height,
     ),
   );
+
+  final _sync = RuangSync();
+
+  void _syncRuang() {
+    if (!mounted || gFFI.closed || gFFI.id != widget.id) return;
+    _sync.update(_adaptive, gFFI.ffiModel.pi.platformAdditions['ruang_layout']);
+  }
 
   AdaptiveMonitor? _activeMonitor() {
     final model = gFFI.ffiModel;
@@ -225,6 +234,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // side effect of registering callbacks (inside toolbarControls) is
       // what we want here.
       if (mounted) {
+        if (isIOS && peerId == widget.id) _syncRuang();
         toolbarControls(context, widget.id, gFFI);
         // Mobile has no DesktopTabController, so tab-switch shortcuts will
         // log a no-handler debug line if a user binds one.
@@ -235,6 +245,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
     WidgetsBinding.instance.addObserver(this);
     if (isMobile) gFFI.ffiModel.addListener(_adaptive.validate);
+    if (isIOS) gFFI.ffiModel.addListener(_syncRuang);
 
     inputModel.keyboardInputAllowed = true;
 
@@ -254,6 +265,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     _showBar.dispose();
+    if (isIOS) gFFI.ffiModel.removeListener(_syncRuang);
     if (isIOS) _glide.dispose();
     if (isMobile) {
       gFFI.ffiModel.removeListener(_adaptive.validate);
@@ -600,6 +612,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         keyboardVisibilityController.isVisible && _showEdit;
     final showActionButton =
         !_showBar.value || keyboardIsVisible || _showGestureHelp;
+    final hidden = isIOS && !_showBar.value && !_showGestureHelp;
 
     return WillPopScope(
       onWillPop: () async {
@@ -613,7 +626,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               : null,
           floatingActionButton: !showActionButton
               ? null
-              : FloatingActionButton(
+              : hidden && !keyboardIsVisible
+                  ? IconButton(
+                      tooltip: dockLabel('Show controls', 'Tampilkan kontrol'),
+                      onPressed: () => setState(() => _showBar.value = true),
+                      icon: const DecoratedBox(
+                        decoration: ShapeDecoration(
+                          color: Color(0x94242933),
+                          shape: StadiumBorder(),
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6),
+                          child: Icon(Icons.expand_less, color: Colors.white),
+                        ),
+                      ),
+                    )
+                  : FloatingActionButton(
                   mini: !keyboardIsVisible,
                   tooltip: !isIOS
                       ? null
@@ -645,7 +673,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       }
                     });
                   }),
-          bottomNavigationBar: Obx(() => Stack(
+          bottomNavigationBar: hidden ? null : Obx(() => Stack(
                 alignment: Alignment.bottomCenter,
                 children: [
                   gFFI.ffiModel.pi.isSet.isTrue &&
@@ -669,44 +697,62 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     color: kColorCanvas,
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
-                        : SafeArea(
-                            child: LayoutBuilder(builder: (ctx, constraints) {
-                              final area = constraints.biggest;
-                              final orientation = area.width > area.height
-                                  ? Orientation.landscape
-                                  : Orientation.portrait;
-                              if (isMobile) {
-                                _adaptive.observe(area,
-                                    keyboard: View.of(ctx).viewInsets.bottom > 0);
-                              }
-                              if (_currentOrientation != orientation) {
-                                Timer(const Duration(milliseconds: 200), () {
-                                  gFFI.dialogManager
-                                      .resetMobileActionsOverlay(ffi: gFFI);
-                                  _currentOrientation = orientation;
-                                  gFFI.canvasModel.updateViewStyle();
-                                });
-                              }
-                              return Container(
-                                color: MyTheme.canvasColor,
-                                child: withKeyHelpTools(
-                                    inputModel.isPhysicalMouse.value
-                                        ? getBodyForMobile()
-                                        : RawTouchGestureDetectorRegion(
-                                            child: getBodyForMobile(),
-                                            ffi: gFFI,
-                                            onMousePan: isIOS
-                                                ? _glide.cursorMoved
-                                                : null,
-                                          )),
-                              );
-                            }),
+                        : ValueListenableBuilder<bool>(
+                            valueListenable: _showBar,
+                            builder: _mobileViewport,
                           ),
                   );
                 })
               ],
             )),
           ))),
+    );
+  }
+
+  // Overlay keeps its initial entry when the scaffold rebuilds. Listen to
+  // the dock here too so a hide/show immediately changes the actual canvas.
+  Widget _mobileViewport(BuildContext context, bool visible, Widget? child) {
+    final windows = isIOS && Provider.of<FfiModel>(context).isPeerWindows;
+    final fullscreen = windows && !visible && _activeMonitor() != null;
+    return SafeArea(
+      top: !fullscreen,
+      bottom: !fullscreen,
+      left: !fullscreen,
+      right: !fullscreen,
+      child: LayoutBuilder(builder: (ctx, constraints) {
+        final area = constraints.biggest;
+        final orientation = area.width > area.height
+            ? Orientation.landscape
+            : Orientation.portrait;
+        if (isMobile) {
+          _adaptive.observe(area,
+              keyboard: View.of(ctx).viewInsets.bottom > 0,
+              fullscreen: fullscreen);
+        }
+        if (_currentOrientation != orientation) {
+          Timer(const Duration(milliseconds: 200), () {
+            if (!mounted) return;
+            gFFI.dialogManager
+                .resetMobileActionsOverlay(ffi: gFFI);
+            _currentOrientation = orientation;
+            gFFI.canvasModel.updateViewStyle();
+          });
+        }
+        return Container(
+          color: MyTheme.canvasColor,
+          child: withKeyHelpTools(
+              inputModel.isPhysicalMouse.value
+                  ? getBodyForMobile()
+                  : RawTouchGestureDetectorRegion(
+                      child: getBodyForMobile(),
+                      ffi: gFFI,
+                      trackpadAllowed: windows ? _trackpadAllowed : null,
+                      onMousePan: isIOS
+                          ? _glide.cursorMoved
+                          : null,
+                    )),
+        );
+      }),
     );
   }
 

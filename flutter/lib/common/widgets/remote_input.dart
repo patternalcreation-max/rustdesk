@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_trackpad.dart';
 
 import './gestures.dart';
 
@@ -63,6 +64,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final FFI ffi;
   final bool isCamera;
   final VoidCallback? onMousePan;
+  final bool Function()? trackpadAllowed;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -71,6 +73,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.ffi,
     this.isCamera = false,
     this.onMousePan,
+    this.trackpadAllowed,
   });
 
   @override
@@ -523,7 +526,9 @@ class _RawTouchGestureDetectorRegionState
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
       : (d) {
-          _mouseScrollIntegral += d.delta.dy / 4;
+          final trackpad = widget.trackpadAllowed;
+          if (trackpad != null && !trackpad()) return;
+          _mouseScrollIntegral += d.delta.dy / (trackpad == null ? 4 : 40);
           if (_mouseScrollIntegral > 1) {
             inputModel.scroll(1);
             _mouseScrollIntegral = 0;
@@ -533,8 +538,40 @@ class _RawTouchGestureDetectorRegionState
           }
         };
 
+  bool _allowed(Offset point) =>
+      mounted &&
+      widget.trackpadAllowed?.call() == true &&
+      !isSpecialHoldDragActive &&
+      !ffi.cursorModel.shouldBlock(point.dx, point.dy);
+
+  Future<void> _rightClick(Offset point, Offset global) async {
+    _lastTapDownDetails = null;
+    if (!_allowed(point) || inputModel.shouldIgnoreTouchTap(global)) return;
+    if (handleTouch && !await ffi.cursorModel.move(point.dx, point.dy)) return;
+    if (_allowed(point)) await inputModel.tap(MouseButtons.right);
+  }
+
   makeGestures(BuildContext context) {
     return <Type, GestureRecognizerFactory>{
+      if (widget.trackpadAllowed != null)
+        RuangTrackpadRecognizer:
+            GestureRecognizerFactoryWithHandlers<RuangTrackpadRecognizer>(
+                RuangTrackpadRecognizer.new, (instance) {
+          instance
+            ..allowed = _allowed
+            ..rightClick = _rightClick
+            ..scroll = (direction) {
+              if (widget.trackpadAllowed?.call() == true) {
+                inputModel.scroll(direction);
+              }
+            }
+            ..transform = (factor, center, delta) {
+              if (canvasLocked) return;
+              if (factor != 1) ffi.canvasModel.updateScale(factor, center);
+              ffi.canvasModel.panX(delta.dx);
+              ffi.canvasModel.panY(delta.dy);
+            };
+        }),
       // Official
       TapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
@@ -569,13 +606,14 @@ class _RawTouchGestureDetectorRegionState
                 ..onHoldDragUpdate = onHoldDragUpdate
                 ..onHoldDragCancel = onHoldDragCancel
                 ..onHoldDragEnd = onHoldDragEnd),
-      DoubleFinerTapGestureRecognizer:
-          GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
-              () => DoubleFinerTapGestureRecognizer(), (instance) {
-        instance
-          ..onDoubleFinerTap = onDoubleFinerTap
-          ..onDoubleFinerTapDown = onDoubleFinerTapDown;
-      }),
+      if (widget.trackpadAllowed == null)
+        DoubleFinerTapGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
+                () => DoubleFinerTapGestureRecognizer(), (instance) {
+          instance
+            ..onDoubleFinerTap = onDoubleFinerTap
+            ..onDoubleFinerTapDown = onDoubleFinerTapDown;
+        }),
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
               () => CustomTouchGestureRecognizer(), (instance) {

@@ -16,6 +16,9 @@ on:
       - 'flutter/test/ruang_dock_test.dart'
       - 'flutter/test/ruang_display_test.dart'
       - 'flutter/test/ruang_home_test.dart'
+      - 'flutter/test/ruang_trackpad_test.dart'
+      - 'flutter/test/ruang_sync_test.dart'
+      - 'flutter/test/ruang_fullscreen_test.dart'
       - 'src/flutter_ffi.rs'
       - 'Cargo.*'
   workflow_dispatch:
@@ -91,6 +94,8 @@ jobs:
           test/ruang_mouse_controls_test.dart
           test/ruang_dock_test.dart test/ruang_display_test.dart
           test/ruang_home_test.dart
+          test/ruang_trackpad_test.dart test/ruang_sync_test.dart
+          test/ruang_fullscreen_test.dart
       - name: Build the RustDesk core
         run: cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
       - name: Build without signing or distribution
@@ -101,7 +106,7 @@ jobs:
             pixels=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/ {print $2}')
             sips -z "$pixels" "$pixels" ios/Ruang.png --out "$icon"
           done
-          flutter build ios --release --no-codesign --no-pub --build-number=75
+          flutter build ios --release --no-codesign --no-pub --build-number=76
           test -x build/ios/iphoneos/Runner.app/Runner
           lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
           mkdir Payload

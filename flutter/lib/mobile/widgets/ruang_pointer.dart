@@ -165,7 +165,12 @@ class RuangPointer extends StatelessWidget {
 
     final gestures = [
       (dockLabel('Tap', 'Ketuk'), dockLabel('Left click', 'Klik kiri')),
-      (dockLabel('Hold', 'Tekan lama'), dockLabel('Right click', 'Klik kanan')),
+      (
+        glide != null
+            ? dockLabel('Two-finger tap', 'Ketuk dua jari')
+            : dockLabel('Hold', 'Tekan lama'),
+        dockLabel('Right click', 'Klik kanan'),
+      ),
       (
         touch
             ? dockLabel('Swipe', 'Geser')
@@ -173,11 +178,15 @@ class RuangPointer extends StatelessWidget {
         dockLabel('Drag', 'Seret'),
       ),
       (
-        dockLabel('Two fingers', 'Dua jari'),
+        glide != null
+            ? dockLabel('Two fingers sideways', 'Dua jari ke samping')
+            : dockLabel('Two fingers', 'Dua jari'),
         dockLabel('Pan view', 'Geser layar'),
       ),
       (
-        dockLabel('Three fingers up or down', 'Tiga jari naik atau turun'),
+        glide != null
+            ? dockLabel('Two fingers up or down', 'Dua jari naik turun')
+            : dockLabel('Three fingers up or down', 'Tiga jari naik atau turun'),
         dockLabel('Scroll', 'Gulir'),
       ),
       (dockLabel('Pinch', 'Cubit'), 'Zoom'),

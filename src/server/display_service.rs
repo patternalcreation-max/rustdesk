@@ -643,6 +643,8 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
         let m = crate::virtual_display_manager::get_platform_additions();
         pi.platform_additions = serde_json::to_string(&m).unwrap_or_default();
     }
+    #[cfg(all(windows, feature = "flutter"))]
+    crate::platform::windows::ruang::attach_layout(&mut pi.platform_additions, displays.len());
 
     // current_display should not be used in server.
     // It is set to 0 for compatibility with old clients.
@@ -705,6 +707,8 @@ fn get_displays_msg() -> Option<Message> {
 }
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
+    #[cfg(all(windows, feature = "flutter"))]
+    let mut previous_layout = crate::platform::windows::ruang::preset();
     while sp.ok() {
         sp.snapshot(|sps| {
             if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
@@ -719,7 +723,22 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
         #[cfg(windows)]
         crate::privacy_mode::check_privacy_mode();
 
-        if let Some(msg_out) = check_get_displays_changed_msg() {
+        #[cfg(all(windows, feature = "flutter"))]
+        let layout = crate::platform::windows::ruang::preset();
+        let update = check_get_displays_changed_msg();
+        #[cfg(all(windows, feature = "flutter"))]
+        if layout != previous_layout {
+            previous_layout = layout;
+            // A preset can change without a resolution change. PeerInfo must
+            // carry the full display snapshot even for a metadata-only update.
+            if update.is_none() && !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
+                let displays = get_sync_displays();
+                if displays.len() == 1 {
+                    sp.send(displays_to_msg(displays));
+                }
+            }
+        }
+        if let Some(msg_out) = update {
             sp.send(msg_out);
             log::info!("Displays changed");
         }

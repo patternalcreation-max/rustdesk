@@ -7,8 +7,14 @@ class TabletViewport {
   final Size size;
   final int? inches;
   final bool? portrait;
+  final bool fullscreen;
 
-  const TabletViewport(this.size, {this.inches, this.portrait});
+  const TabletViewport(
+    this.size, {
+    this.inches,
+    this.portrait,
+    this.fullscreen = false,
+  });
 
   Rect frame(Size display) {
     if (inches == null) return Offset.zero & display;
@@ -30,13 +36,36 @@ class TabletViewport {
     );
   }
 
-  ({double x, double y, double scale}) transform(Size display) {
+  ({double x, double y, double scale, bool anchored}) transform(Size display) {
     final area = frame(display);
-    final scale = math.min(size.width / area.width, size.height / area.height);
+    final fit = math.min(size.width / area.width, size.height / area.height);
+    // Preserve the complete workspace whenever possible. A shorter or wider
+    // window may need a little more zoom to remove the monitor's letterbox.
+    final scale = fullscreen
+        ? math.max(
+            fit,
+            math.max(size.width / display.width, size.height / display.height),
+          )
+        : fit;
     return (
-      x: size.width / 2 - area.center.dx * scale,
-      y: size.height / 2 - area.center.dy * scale,
+      x: _offset(size.width, area.center.dx, scale, display.width),
+      y: _offset(size.height, area.center.dy, scale, display.height),
       scale: scale,
+      // Keep a matching Ruang workspace still. A cropped workspace needs
+      // cursor panning so the far edge and taskbar remain reachable.
+      anchored: inches != null &&
+          area.width * scale <= size.width + 1 &&
+          area.height * scale <= size.height + 1,
     );
+  }
+
+  double _offset(double extent, double center, double scale, double display) {
+    final offset = extent / 2 - center * scale;
+    if (!fullscreen) return offset;
+    // Windows rounds its centered frame to whole pixels, sometimes leaving
+    // half a pixel on the uncovered side of an odd-sized monitor.
+    return offset
+        .clamp(math.min(0.0, extent - display * scale), 0.0)
+        .toDouble();
   }
 }

@@ -2286,6 +2286,11 @@ impl Connection<'_> {
                     // A separate primary lookup here could race with display hot-plug.
                     self.display_idx = primary_display_idx;
                     pi.displays = displays;
+                    #[cfg(all(windows, feature = "flutter"))]
+                    crate::platform::windows::ruang::attach_layout(
+                        &mut pi.platform_additions,
+                        pi.displays.len(),
+                    );
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {

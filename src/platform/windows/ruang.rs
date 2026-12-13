@@ -1,5 +1,5 @@
-//! Windows-only workspace controls for the local Flutter UI. There are no
-//! session messages, remote identifiers, or changes to RustDesk permissions.
+//! Only the local picker can change the workspace. An authorized viewer can
+//! follow its iPad frame via the existing display metadata.
 
 #[path = "ruang_layout.rs"]
 mod layout;
@@ -9,7 +9,10 @@ use serde_json::{json, Value};
 use std::{
     ffi::{c_char, CString},
     panic::catch_unwind,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        Mutex,
+    },
 };
 
 #[derive(Default)]
@@ -21,10 +24,41 @@ struct Workspace {
 
 static DESKTOP: Mutex<Option<Workspace>> = Mutex::new(None);
 
+// A separate service process has no local picker and must not claim a layout.
+// The signed preset is published only after Windows successfully arranged it.
+const UNSET: i32 = i32::MIN;
+static PRESET: AtomicI32 = AtomicI32::new(UNSET);
+
+pub(crate) fn preset() -> i32 {
+    PRESET.load(Ordering::Relaxed)
+}
+
+pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
+    merge_layout(additions, display_count, preset());
+}
+
+fn merge_layout(additions: &mut String, display_count: usize, preset: i32) {
+    let hint = match preset {
+        -13 | -11 | 0 | 11 | 13 if display_count == 1 => preset,
+        -13 | -11 | 0 | 11 | 13 => 0,
+        _ => return,
+    };
+    let mut map = if additions.is_empty() {
+        serde_json::Map::new()
+    } else if let Ok(Value::Object(map)) = serde_json::from_str(additions) {
+        map
+    } else {
+        return;
+    };
+    map.insert("ruang_layout".into(), Value::from(hint));
+    *additions = Value::Object(map).to_string();
+}
+
 impl Workspace {
     fn stop(&mut self) -> Result<(), String> {
         self.bounds = None;
         if let Some(mut active) = self.active.take() {
+            PRESET.store(0, Ordering::Relaxed);
             active.restore()?;
         }
         Ok(())
@@ -97,6 +131,7 @@ impl Workspace {
             result["keyboard"] = Value::Bool(session.request_keyboard_focus(focus as _)?);
         }
         self.bounds = Some(bounds);
+        PRESET.store(size, Ordering::Relaxed);
         Ok(result)
     }
 
@@ -153,6 +188,23 @@ pub unsafe extern "C" fn ruang_desktop_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_hint_is_optional_preserves_metadata_and_clears_on_multi_monitor() {
+        let mut data = String::new();
+        merge_layout(&mut data, 1, UNSET);
+        assert!(data.is_empty());
+        merge_layout(&mut data, 1, -11);
+        assert_eq!(data, r#"{"ruang_layout":-11}"#);
+        let mut data = r#"{"idd_impl":"rustdesk_idd"}"#.to_owned();
+        for (count, input, expected) in [(1, 13, 13), (2, 13, 0), (1, 0, 0)] {
+            merge_layout(&mut data, count, input);
+            assert_eq!(
+                serde_json::from_str::<Value>(&data).unwrap(),
+                json!({"idd_impl": "rustdesk_idd", "ruang_layout": expected})
+            );
+        }
+    }
 
     #[test]
     fn empty_picker_never_accepts_arbitrary_window_ids() {
