@@ -704,7 +704,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ),
                     if (bind.mainGetBuildinOption(
                             key: kOptionHideToolbarDisplaySettings) !=
-                        'Y')
+                        'Y') ...[
                       IconButton(
                         color: Colors.white,
                         icon: Icon(Icons.tv),
@@ -713,7 +713,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                           showOptions(context, widget.id, gFFI.dialogManager,
                               adaptive: isMobile ? _adaptive : null);
                         },
-                      )
+                      ),
+                      if (isMobile &&
+                          MediaQuery.sizeOf(context).width >= 700 &&
+                          _activeMonitor() != null)
+                        IconButton(
+                          tooltip: 'Ruang',
+                          color: Colors.white,
+                          icon: const Icon(Icons.tablet_mac_rounded),
+                          onPressed: () {
+                            setState(() => _showEdit = false);
+                            _showRuangOptions(gFFI.dialogManager, _adaptive);
+                          },
+                        ),
+                    ],
                   ] +
                   (isWebDesktop || ffiModel.viewOnly || !ffiModel.keyboard
                       ? []
@@ -1389,6 +1402,23 @@ class CursorPaint extends StatelessWidget {
   }
 }
 
+void _showRuangOptions(
+    OverlayDialogManager dialogManager, AdaptiveDisplay adaptive) {
+  final monitor = adaptive.monitor();
+  if (monitor == null) return;
+  dialogManager.show((_, dismiss, context) {
+    return CustomAlertDialog(
+      title: const Text('Ruang'),
+      content: AdaptiveDisplayOptions(
+        controller: adaptive,
+        monitor: monitor,
+        close: () => dismiss(),
+      ),
+    );
+  }, clickMaskDismiss: true, backDismiss: true)
+      .then((_) => _disableAndroidSoftKeyboard());
+}
+
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager,
     {AdaptiveDisplay? adaptive}) async {
@@ -1493,17 +1523,7 @@ void showOptions(
           trailing: const Icon(Icons.chevron_right),
           onTap: () {
             close();
-            dialogManager.show((_, dismiss, context) {
-              return CustomAlertDialog(
-                title: const Text('Ruang'),
-                content: AdaptiveDisplayOptions(
-                  controller: adaptive,
-                  monitor: monitor,
-                  close: () => dismiss(),
-                ),
-              );
-            }, clickMaskDismiss: true, backDismiss: true)
-                .then((_) => _disableAndroidSoftKeyboard());
+            _showRuangOptions(dialogManager, adaptive);
           },
         ),
       for (var e in viewStyleRadios)

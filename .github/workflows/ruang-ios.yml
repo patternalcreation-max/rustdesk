@@ -87,10 +87,14 @@ jobs:
         run: |
           flutter build ios --release --no-codesign --no-pub
           test -x build/ios/iphoneos/Runner.app/Runner
-          ditto -c -k --keepParent build/ios/iphoneos/Runner.app Ruang-iPad-unsigned.zip
+          lipo -verify_arch arm64 build/ios/iphoneos/Runner.app/Runner
+          mkdir Payload
+          ditto build/ios/iphoneos/Runner.app Payload/Runner.app
+          ditto -c -k --norsrc --keepParent Payload Ruang-iPad-unsigned.ipa
+          unzip -tq Ruang-iPad-unsigned.ipa
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: Ruang-iPad-unsigned
-          path: flutter/Ruang-iPad-unsigned.zip
+          path: flutter/Ruang-iPad-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
