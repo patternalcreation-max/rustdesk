@@ -90,7 +90,10 @@ impl Workspace {
             _ => return Err("Panel tidak tersedia.".into()),
         };
         self.bounds = Some(bounds);
-        Ok(json!({"w":area.w,"h":area.h,"vw":viewport.w,"vh":viewport.h}))
+        Ok(json!({
+            "x": area.x, "y": area.y, "w": area.w, "h": area.h,
+            "vw": viewport.w, "vh": viewport.h
+        }))
     }
 
     fn call(&mut self, mode: i32, a: i32, b: i32, c: i32, d: i32) -> Result<Value, String> {

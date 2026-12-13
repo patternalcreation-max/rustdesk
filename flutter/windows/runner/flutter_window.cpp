@@ -17,6 +17,7 @@
 #include <optional>
 #include <memory>
 
+#include "ruang_dock.h"
 #include "win32_desktop.h"
 
 namespace {
@@ -103,6 +104,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  ruang_dock_ = std::make_unique<RuangDock>(flutter_controller_->engine()->messenger());
 
   flutter::MethodChannel<> channel(
     flutter_controller_->engine()->messenger(),
@@ -166,6 +168,7 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   KillTimer(GetHandle(), kForceRedrawTimerId);
+  ruang_dock_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

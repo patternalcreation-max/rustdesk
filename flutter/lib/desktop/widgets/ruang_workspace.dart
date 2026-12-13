@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 import 'ruang_stub.dart' if (dart.library.io) 'ruang_native.dart';
 
@@ -48,9 +49,11 @@ class RuangWorkspace extends StatefulWidget {
 }
 
 class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
+  static const _dock = MethodChannel('ruang/dock');
   List<String> _titles = [];
   int _first = -1, _second = -1, _device = 11, _share = 56, _focus = -1;
   bool _stacked = false, _active = false;
+  bool _dockEnabled = true, _dockVisible = false;
   String? _error;
   String _area = '';
   Timer? _follow;
@@ -59,6 +62,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
   void initState() {
     super.initState();
     windowManager.addListener(this);
+    _dock.setMethodCallHandler(_onDockAction);
     _reload();
   }
 
@@ -70,8 +74,47 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
   @override
   void dispose() {
     windowManager.removeListener(this);
+    _dock.setMethodCallHandler(null);
     _restore();
     super.dispose();
+  }
+
+  Future<void> _onDockAction(MethodCall call) async {
+    if (!mounted || !_active || !_dockVisible || call.method != 'select') {
+      return;
+    }
+    final action = call.arguments;
+    if (action is! int || action < -1 || action > 3) return;
+    if (action == 3) {
+      setState(() => _dockEnabled = false);
+      _hideDock();
+      return;
+    }
+    if (action == 2) {
+      _device = -_device;
+      _stacked = _device == 0 ? !_stacked : _device < 0;
+    }
+    _apply(focus: action == 2 ? _focus : action, fromDock: true);
+  }
+
+  void _hideDock() {
+    if (!_dockVisible) return;
+    _dockVisible = false;
+    unawaited(_sendDock('hide'));
+  }
+
+  Future<void> _sendDock(String method, [List<int>? args]) async {
+    try {
+      await _dock.invokeMethod<void>(method, args);
+    } catch (e) {
+      debugPrint('Ruang dock: $e');
+      if (mounted && _active && method == 'show') {
+        setState(() {
+          _dockVisible = false;
+          _error = 'Panel tidak tersedia. Gunakan tombol Fokus di sini.';
+        });
+      }
+    }
   }
 
   void _fail(Object error) {
@@ -96,6 +139,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
 
   void _restore() {
     _follow?.cancel();
+    _hideDock();
     if (!_active) return;
     _active = false;
     _area = '';
@@ -107,7 +151,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
     }
   }
 
-  void _apply({bool follow = false, int focus = -1}) {
+  void _apply({bool follow = false, int focus = -1, bool fromDock = false}) {
     if (_first < 0 || (follow && !_active)) return;
     try {
       if (!_active) {
@@ -123,25 +167,35 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                 _stacked ? 1 : 0,
               )
               as Map?;
-      if (area == null && follow) return;
+      if (area == null) return;
       setState(() {
         _error = null;
-        _area = '${area?['w']} × ${area?['h']} px';
+        _area = '${area['w']} × ${area['h']} px';
         if (!follow) _focus = focus;
       });
+      if (_second >= 0 && _dockEnabled) {
+        _dockVisible = true;
+        unawaited(_sendDock('show', [
+          area['x'], area['y'], area['w'], area['h'],
+          _focus, _device, _stacked ? 1 : 0,
+        ]));
+      } else {
+        _hideDock();
+      }
       if (!follow) {
         _follow?.cancel();
         _follow = Timer.periodic(
           const Duration(seconds: 2),
           (_) => _apply(follow: true),
         );
-        unawaited(widget.minimize());
+        if (!fromDock) unawaited(widget.minimize());
       }
     } catch (e) {
       setState(() {
         _fail(e);
         _restore();
       });
+      if (fromDock) unawaited(windowManager.restore());
     }
   }
 
@@ -362,6 +416,19 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                     ),
                     Text('${100 - _share}%   B'),
                   ],
+                ),
+              if (two)
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: _dockEnabled,
+                  title: const Text('Panel cepat A / A+B / B'),
+                  subtitle: const Text('Ganti fokus atau putar dari iPad'),
+                  onChanged: (enabled) {
+                    setState(() => _dockEnabled = enabled);
+                    if (!enabled) _hideDock();
+                    if (_active && enabled) _apply(focus: _focus);
+                  },
                 ),
               if (_active && two)
                 Row(
