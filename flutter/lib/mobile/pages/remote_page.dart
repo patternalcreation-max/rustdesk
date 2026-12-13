@@ -721,17 +721,38 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       right: !fullscreen,
       child: LayoutBuilder(builder: (ctx, constraints) {
         final area = constraints.biggest;
-        final orientation = area.width > area.height
+        final view = View.of(ctx);
+        final keyboard = view.viewInsets.bottom > 0;
+        // The keyboard can make a portrait canvas wider than it is tall.
+        final size = windows ? MediaQuery.sizeOf(ctx) : area;
+        final orientation = size.width > size.height
             ? Orientation.landscape
             : Orientation.portrait;
+        if (windows && !keyboard && area.isFinite && !area.isEmpty) {
+          final canvas = gFFI.canvasModel;
+          if (area != canvas.mobileCanvasSize) {
+            canvas.mobileCanvasSize = area;
+            if (visible && _adaptive.mode == FitMode.off) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted ||
+                    !_showBar.value ||
+                    _activeMonitor() == null ||
+                    _adaptive.mode != FitMode.off ||
+                    canvas.mobileCanvasSize != area ||
+                    view.viewInsets.bottom > 0) return;
+                canvas.updateViewStyle();
+              });
+            }
+          }
+        }
         if (isMobile) {
-          _adaptive.observe(area,
-              keyboard: View.of(ctx).viewInsets.bottom > 0,
-              fullscreen: fullscreen);
+          _adaptive.observe(area, keyboard: keyboard, fullscreen: fullscreen);
         }
         if (_currentOrientation != orientation) {
           Timer(const Duration(milliseconds: 200), () {
-            if (!mounted) return;
+            if (!mounted || (windows && view.viewInsets.bottom > 0)) {
+              return;
+            }
             gFFI.dialogManager
                 .resetMobileActionsOverlay(ffi: gFFI);
             _currentOrientation = orientation;

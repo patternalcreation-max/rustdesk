@@ -1,11 +1,39 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/adaptive_display.dart';
+import 'package:flutter_hbb/models/model.dart' show CanvasModel, CursorModel, FFI;
 import 'package:flutter_hbb/models/tablet_viewport.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
+
+class _Cursor extends Fake implements CursorModel {
+  @override
+  bool get lastKeyboardIsVisible => false;
+}
+
+class _Session extends Fake implements FFI {
+  @override
+  final UuidValue sessionId = const Uuid().v4obj();
+  @override
+  final CursorModel cursorModel = _Cursor();
+}
 
 void main() {
   const ipad = Size(1210, 834);
   const desktop = Size(2560, 1440);
+  testWidgets('ordinary fit excludes the visible dock and clears on exit',
+      (tester) async {
+    final session = _Session();
+    final canvas = CanvasModel(WeakReference<FFI>(session));
+    final original = canvas.getSize();
+    canvas.mobileCanvasSize = const Size(1210, 756);
+    expect(canvas.getSize(), const Size(1210, 756));
+    canvas.mobileCanvasSize = ipad;
+    expect(canvas.getSize(), ipad);
+    canvas.clear();
+    expect(canvas.getSize(), original);
+    canvas.dispose();
+  });
+
   const monitor = AdaptiveMonitor(
     index: 0,
     count: 1,

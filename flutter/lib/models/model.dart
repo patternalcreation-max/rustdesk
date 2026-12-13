@@ -2299,6 +2299,9 @@ class CanvasModel with ChangeNotifier {
   // after showing the soft keyboard.
   bool isMobileCanvasChanged = false;
   TabletViewport? _tabletViewport;
+  // The iPad window includes the dock. Even ordinary RustDesk fit needs the
+  // measured area of the image when the dock returns from fullscreen.
+  Size? mobileCanvasSize;
   bool get tabletFullscreen => _tabletViewport?.fullscreen ?? false;
   bool _workspaceAnchored = false;
 
@@ -2362,11 +2365,11 @@ class CanvasModel with ChangeNotifier {
 
   Size getSize() {
     final mediaData = MediaQueryData.fromView(ui.window);
-    final tablet = _tabletViewport;
-    if (tablet != null &&
+    final measured = _tabletViewport?.size ?? mobileCanvasSize;
+    if (measured != null &&
         mediaData.viewInsets.bottom == 0 &&
         parent.target?.cursorModel.lastKeyboardIsVisible != true) {
-      return tablet.size;
+      return measured;
     }
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
@@ -2851,6 +2854,7 @@ class CanvasModel with ChangeNotifier {
 
   clear() {
     _tabletViewport = null;
+    mobileCanvasSize = null;
     _workspaceAnchored = false;
     _x = 0;
     _y = 0;

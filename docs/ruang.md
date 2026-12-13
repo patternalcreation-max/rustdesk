@@ -4,6 +4,25 @@ Ruang adalah modifikasi RustDesk untuk bekerja dengan satu atau dua jendela Wind
 
 **Seluruh monitor masih dikirim lewat sesi RustDesk.** Jendela lain, notifikasi, dan layar PC bisa terlihat. Menutup atau menyembunyikan panel tidak memutus koneksi. Setiap orang yang diberi kontrol sesi tetap bisa berinteraksi dengan desktop. Pilih hanya perangkat milikmu, gunakan autentikasi RustDesk, dan tutup konten sensitif sebelum menghubungkan perangkat.
 
+## Mulai cepat dengan build 76
+
+Untuk gestur dan layar penuh, cukup perbarui **Ruang di iPad**. Sambungkan ke Windows seperti biasa. Gunakan mode **Mouse** agar satu jari menggerakkan kursor.
+
+| Gerakan | Hasil |
+| --- | --- |
+| Ketuk satu jari, atau ketuk dua kali | Klik kiri, atau klik ganda untuk membuka berkas |
+| Ketuk dengan dua jari bersamaan | Klik kanan |
+| Geser dua jari naik atau turun | Gulir di bawah kursor. Tiga jari juga bisa |
+| Geser dua jari ke samping | Geser tampilan lokal saat diperbesar |
+| Cubit atau renggangkan dua jari | Perkecil atau perbesar tampilan |
+| Ketuk ⌄ lalu ⌃ | Isi layar, lalu tampilkan kembali bar |
+
+Saat bar ditutup, gambar memenuhi layar tanpa diregangkan. Sebagian tepi desktop yang lebih lebar bisa berada di luar layar. Gerakkan kursor ke tepi atau geser dua jari ke samping untuk melihatnya. Panah kecil di pojok melayang di atas gambar.
+
+**Untuk mengikuti tata letak PC**, gunakan juga Ruang Windows 76 portabel pada satu monitor. Pilih **iPad 11″** atau **iPad 13″** di Windows dan tekan **Terapkan**. iPad mengikuti ukuran dan arah yang dipilih di PC saat tersambung dan setelah perubahan. Untuk menyesuaikan setelah memutar iPad, ketuk **↻** di panel Windows. **Pulihkan posisi** atau **Monitor** menghentikan penyesuaian otomatis. Pilihan tampilan manual di iPad tetap bisa digunakan.
+
+Ruang hanya mengirim angka ukuran dan orientasi melalui informasi layar yang sudah ada. Fitur ini memerlukan proses Windows yang sama untuk panel dan sesi masuk. Jika sesi dilayani RustDesk versi lama, layanan Windows terpisah, atau beberapa monitor, cocokkan area secara manual lewat **Ruang → Area kerja Ruang** di iPad.
+
 ## Coba dari Windows
 
 1. Jalankan `rustdesk.exe` dari folder build Windows lengkap. Jangan pindahkan EXE sendirian. Jika versi RustDesk lain sudah terbuka, sesi lama bisa muncul kembali. Akhiri sesi itu secara normal saat aman untuk beralih. Fork ini masih memakai pengaturan RustDesk.
@@ -35,7 +54,7 @@ Dalam sesi Windows, ketuk **Mouse** atau **Sentuh** pada bar bawah, lalu pilih *
 
 Ketuk **⌄** untuk menyembunyikan bar bawah beserta tombol klik, roda gulir, dan joystick. Tombol **⌃** membuka bar dan menampilkan kembali kontrol yang sebelumnya diaktifkan. Saat bar ditutup, mode mouse relatif dinonaktifkan agar kursor biasa terlihat. Opsi **Mouse virtual / Virtual mouse** tetap mengikuti pilihanmu.
 
-Saat tombol tersembunyi, tap satu jari untuk klik kiri, tekan lama untuk klik kanan, atau ketuk dua kali lalu geser untuk menyeret. Glide hanya berlaku pada gerakan kursor satu jari. Mouse fisik, gerakan seret, dan gestur zoom memakai perilaku yang sudah ada.
+Saat tombol tersembunyi, ketuk dua jari atau tekan lama untuk klik kanan. Ketuk dua kali lalu geser dengan satu jari untuk menyeret. Glide hanya berlaku pada gerakan kursor satu jari. Mouse fisik, gerakan seret, dan gestur zoom memakai perilaku yang sudah ada.
 
 ## Memasang build pribadi
 
@@ -44,25 +63,29 @@ Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 ta
 ## Batas dan pemeriksaan teknis
 
 - Mode dua aplikasi memerlukan dua jendela biasa yang bisa diubah ukurannya di monitor yang sama. Minimum lebar aplikasi bisa membatasi slider. Coba satu aplikasi jika ukuran ditolak. Perubahan ukuran terjadi di PC asli.
-- Tampilan di klien dan tata letak di host memakai geometri yang sama. Pemilihan aplikasi berlangsung di Windows. Belum ada stream terpisah untuk setiap aplikasi atau sinkronisasi orientasi otomatis antarperangkat.
-- Sesudah menyiapkan SDK dan berkas bridge yang sesuai dengan build RustDesk, jalankan `flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart test/ruang_workspace_test.dart test/ruang_glide_test.dart test/ruang_mouse_controls_test.dart` dari direktori `flutter`. Uji unit Windows untuk tata letak berada di `src/platform/windows/ruang*.rs`.
+- Tampilan di klien dan tata letak di host memakai geometri yang sama. Pemilihan aplikasi berlangsung di Windows. Satu aliran gambar tetap memuat seluruh monitor. Arah tampilan mengikuti pilihan di PC. Memutar iPad sendiri tidak mengubah jendela Windows.
+- Sesudah menyiapkan SDK dan berkas bridge yang sesuai dengan build RustDesk, jalankan `flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart test/ruang_workspace_test.dart test/ruang_glide_test.dart test/ruang_mouse_controls_test.dart test/ruang_sync_test.dart test/ruang_trackpad_test.dart test/ruang_fullscreen_test.dart` dari direktori `flutter`. Uji unit Windows untuk tata letak berada di `src/platform/windows/ruang*.rs`.
 - Uji manual yang disarankan mencakup fokus A/B, split horizontal dan vertikal, buka/tutup keyboard layar, putar perangkat, ubah ukuran jendela iPad, sembunyikan panel, gunakan tampilan biasa, lalu pulihkan posisi. Bandingkan dengan sesi tanpa Ruang aktif.
 
 ### Jalur lama yang perlu diuji ulang
 
 | Berkas lama | Alasan perubahan dan cakupan |
 | --- | --- |
-| `src/platform/windows.rs` | Memuat modul tata letak lokal khusus Windows agar Flutter bisa memilih dan mengembalikan posisi jendela. |
+| `src/platform/windows.rs` dan `src/platform/windows/ruang.rs` | Menyimpan profil setelah jendela berhasil ditata. Sesi Windows hanya bisa membaca profil aktif dari proses panel. Uji pemulihan, mode Monitor, dan kegagalan penataan. |
+| `src/server/connection.rs` dan `src/server/display_service.rs` | Menambahkan angka opsional `ruang_layout` pada informasi layar awal dan pembaruan berikutnya untuk Windows Flutter. Uji klien lama, perubahan jumlah monitor, pemulihan dan layanan terpisah. |
 | `flutter/lib/desktop/pages/desktop_tab_page.dart` | Menempatkan tombol Ruang di samping pengaturan jendela utama pada Windows yang mendukung sesi masuk. |
 | `flutter/lib/desktop/widgets/ruang_workspace.dart` dan `flutter/windows/runner/ruang_dock.h` | Menawarkan pasangan editor dan browser, menyediakan kontrol rasio, perpindahan fokus, serta akses ke pengaturan tanpa memutus sesi. Kedua komponen memakai format pesan lokal yang sama dan harus dipasang dalam satu paket. |
 | `flutter/windows/runner/flutter_window.h` dan `flutter_window.cpp` | Mengikat panel cepat ke siklus hidup mesin Flutter agar tetap bisa disentuh saat jendela utama diminimalkan. Popup hanya muncul ketika dua aplikasi dan panel dipilih. |
-| `flutter/lib/mobile/pages/remote_page.dart` | Mengukur area setelah safe area dan toolbar, membuka kontrol Ruang, mengikat kontrol mouse ke visibilitas bar di iPad, menghentikan Glide saat sesi nonaktif, serta mengirim shortcut melalui API sesi yang ada. |
+| `flutter/lib/mobile/pages/remote_page.dart` | Menghapus bar dari tata letak saat disembunyikan, mengukur ulang layar dan mengikuti profil PC setelah gambar pertama. Periksa pergantian orientasi, keyboard, kontrol mouse, Glide dan pintasan. |
 | `flutter/lib/mobile/pages/home_page.dart` dan `connection_page.dart` | Memberi iOS layar koneksi dan akses pengaturan yang sesuai untuk iPad. Pencarian ID tetap memakai daftar dan alur koneksi yang sudah ada. |
 | `flutter/lib/mobile/widgets/adaptive_display_options.dart` | Membuka pratinjau ukuran di iOS sebelum menerapkan pilihan yang sama melalui pengendali lama. |
-| `flutter/lib/mobile/widgets/gesture_help.dart` | Mempertahankan panduan gestur lama. Di iOS, panel kursor menggantikannya dan mempertahankan opsi mouse serta Glide. |
+| `flutter/lib/mobile/widgets/gesture_help.dart` | Mempertahankan panduan gestur untuk platform lain. Di iOS, panel kursor menggantikannya dan mempertahankan opsi mouse serta Glide. |
+| `flutter/lib/mobile/widgets/ruang_pointer.dart` | Menjelaskan ketukan dan guliran baru hanya pada koneksi Windows dari iOS. |
+| `flutter/lib/mobile/widgets/adaptive_display.dart` dan `flutter/lib/models/tablet_viewport.dart` | Memenuhi layar saat bar disembunyikan, lalu mengembalikan tampilan tanpa meminta resolusi fisik baru. Uji zoom, rotasi, keyboard dan posisi kursor di tepi. |
+| `flutter/lib/models/input_model.dart` | Menghitung posisi mouse fisik tanpa mengurangi inset dua kali ketika gambar mencapai tepi layar. |
 | `.github/workflows/ruang-ios.yml` | Menguji komponen baru dan mengemas ikon Ruang untuk membedakan build pribadi dari RustDesk di iPad. |
-| `flutter/lib/common/widgets/remote_input.dart` | Memberi tahu Glide saat gerakan lolos pemeriksaan gestur satu jari dan area yang memblokir input. Pemanggil lain tidak memasang callback. |
+| `flutter/lib/common/widgets/remote_input.dart` | Mengaktifkan gestur dua jari hanya untuk iOS ke Windows. Uji klik ganda, Glide, seret, tombol virtual, cubit, gulir dan pembatalan. |
 | `flutter/lib/mobile/widgets/floating_mouse.dart` dan `floating_mouse_widgets.dart` | Melepas tombol, membatalkan timer, dan membersihkan area penangkap sentuhan saat kontrol disembunyikan, termasuk saat jari masih menekan tombol. |
-| `flutter/lib/models/model.dart` | Menjaga skala gambar dan koordinat input menggunakan transformasi yang sama. Membatasi pergeseran otomatis oleh mouse dan gestur satu jari saat area Ruang terpusat. Tanpa area aktif, perhitungan RustDesk lama tetap dipakai. |
+| `flutter/lib/models/model.dart` | Memperbarui profil Windows di iOS dan menjaga skala gambar serta koordinat input menggunakan transformasi yang sama. Membatasi pergeseran otomatis oleh mouse dan gestur satu jari saat area Ruang terpusat. Tanpa area aktif, perhitungan RustDesk lama tetap dipakai. |
 
-Transport, protokol, autentikasi, serta izin koneksi RustDesk tetap menggunakan implementasi hulu. Lihat [lisensi proyek](../LICENCE) untuk ketentuan distribusi.
+Transport, format pesan, autentikasi dan izin koneksi RustDesk tetap menggunakan implementasi hulu. Lihat [lisensi proyek](../LICENCE) untuk ketentuan distribusi.
