@@ -941,6 +941,7 @@ class FfiModel with ChangeNotifier {
       // title/text for legacy UI and translation reuse; Flutter keeps the last
       // frame briefly, then shows the Connecting overlay.
       if (_restartReconnectDelayTimer == null) {
+        if (onRuangEvent != null) waitForFirstImage.value = true;
         parent.target?.inputModel.setRelativeMouseMode(false);
         _cancelPendingMonitorRestore();
         bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
@@ -1125,6 +1126,7 @@ class FfiModel with ChangeNotifier {
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay) {
+    if (onRuangEvent != null) waitForFirstImage.value = true;
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();

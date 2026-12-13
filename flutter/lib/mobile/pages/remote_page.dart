@@ -119,7 +119,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   late final StreamSubscription<bool> keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
-  var _showEdit = false; // use soft keyboard
+  // The mobile Overlay retains its initial entry. Rebuild the input field
+  // explicitly, even when the desktop is still and the dock stays hidden.
+  final _editing = ValueNotifier(false);
+  bool get _showEdit => _editing.value;
+  set _showEdit(bool value) => _editing.value = value;
 
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
@@ -297,6 +301,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     if (_room) _endRoom();
+    _editing.dispose();
     _showBar.dispose();
     if (isIOS) gFFI.ffiModel.removeListener(_syncRuang);
     if (isIOS) _glide.dispose();
@@ -406,7 +411,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void onSoftKeyboardChanged(bool visible) {
     if (!mounted || (_room && _localBusy)) return;
-    if (_room && !visible && _showEdit) _typing.dismiss();
+    if (_room && !visible && _showEdit) {
+      _typing.dismiss();
+      _timer?.cancel();
+      _showEdit = false;
+    }
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -421,12 +430,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted ||
+          if (!mounted || (_room && (_roomBlocked || _showEdit)) ||
               gFFI.chatModel.inputNode.hasFocus ||
               gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted ||
+            if (!mounted || (_room && (_roomBlocked || _showEdit)) ||
                 gFFI.chatModel.inputNode.hasFocus ||
                 gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
             _physicalFocusNode.requestFocus();
@@ -438,6 +447,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+        if (!mounted || (_room && (_roomBlocked || !_showEdit))) return;
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
         if (isIOS && gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
@@ -590,6 +600,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _openKeyboardUnlocked() {
+    if (_room) _iosKeyboardWorkaroundTimer?.cancel();
     inputModel.keyboardInputAllowed = true;
     gFFI.invokeMethod("enable_soft_keyboard", true);
     // destroy first, so that our _value trick can work
@@ -737,7 +748,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         ? getBodyForDesktopWithListener()
                         : ValueListenableBuilder<bool>(
                             valueListenable: _showBar,
-                            builder: _mobileViewport,
+                            builder: (context, visible, _) =>
+                                ValueListenableBuilder<bool>(
+                              valueListenable: _editing,
+                              builder: (context, _, child) =>
+                                  _mobileViewport(context, visible, child),
+                            ),
                           ),
                   );
                 })

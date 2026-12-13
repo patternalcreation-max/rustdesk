@@ -312,7 +312,6 @@ extension _RuangSession on _RemotePageState {
       _localBusy = false;
       if (mounted && _room) {
         _roomUpdate();
-        if (!_nav.blocked) _physicalFocusNode.requestFocus();
       }
     }
   }
@@ -369,12 +368,17 @@ extension _RuangSession on _RemotePageState {
         return Stack(
           fit: StackFit.expand,
           children: [
-            ExcludeFocus(
-              excluding: _nav.blocked || _localBusy,
-              child: IgnorePointer(
-                ignoring: _nav.blocked || _localBusy,
-                child: body,
-              ),
+            RuangInputGate(
+              blocked: blocked,
+              onResume: () {
+                if (!_room || !_allowed || _roomBlocked || _showEdit ||
+                    gFFI.chatModel.inputNode.hasFocus ||
+                    gFFI.chatModel.chatWindowOverlayEntry != null ||
+                    gFFI.dialogManager.existing(_RuangOverlay.tag) ||
+                    ModalRoute.of(context)?.isCurrent != true) return;
+                _physicalFocusNode.requestFocus();
+              },
+              child: body!,
             ),
             if (_ready && !blocked && !_showBar.value && !_showGestureHelp)
               RuangEdge(

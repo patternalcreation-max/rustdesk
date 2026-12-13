@@ -3,6 +3,41 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'ruang_dock.dart' show dockLabel;
 
+/// Restore hardware focus only after ExcludeFocus has re-enabled its subtree.
+/// A second overlay may have opened while waiting for the next frame.
+class RuangInputGate extends StatefulWidget {
+  const RuangInputGate({
+    super.key,
+    required this.blocked,
+    required this.onResume,
+    required this.child,
+  });
+  final bool blocked;
+  final VoidCallback onResume;
+  final Widget child;
+
+  @override
+  State<RuangInputGate> createState() => _RuangInputGateState();
+}
+
+class _RuangInputGateState extends State<RuangInputGate> {
+  @override
+  void didUpdateWidget(RuangInputGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.blocked && !widget.blocked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.blocked) widget.onResume();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExcludeFocus(
+    excluding: widget.blocked,
+    child: IgnorePointer(ignoring: widget.blocked, child: widget.child),
+  );
+}
+
 enum RuangAction {
   keyboard,
   monitors,

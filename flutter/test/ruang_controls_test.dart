@@ -8,6 +8,45 @@ import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/models/model.dart' show ruangRevealOffset;
 
 void main() {
+  testWidgets('E1 restore hardware focus after closing a local overlay', (t) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    var resumes = 0, clicks = 0;
+    Widget surface(bool blocked) => MaterialApp(
+      home: RuangInputGate(
+        blocked: blocked,
+        onResume: () {
+          expect(focus.canRequestFocus, isTrue);
+          resumes++;
+          focus.requestFocus();
+        },
+        child: Focus(
+          focusNode: focus,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => clicks++,
+          ),
+        ),
+      ),
+    );
+    await t.pumpWidget(surface(false));
+    focus.requestFocus();
+    await t.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await t.pumpWidget(surface(true));
+    await t.pump();
+    expect(focus.hasFocus, isFalse);
+    await t.tapAt(const Offset(44, 44));
+    expect(clicks, 0);
+    await t.pumpWidget(surface(false));
+    await t.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await t.pumpWidget(surface(false));
+    await t.tapAt(const Offset(44, 44));
+    expect(clicks, 1);
+    expect(resumes, 1);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
   test('A2 defaults, stable order and six unique favorites', () {
     expect(RuangChord.parse('').map((e) => e.title), [
       'Esc',
