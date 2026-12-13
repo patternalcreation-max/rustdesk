@@ -104,6 +104,8 @@ pub(crate) mod installer_files;
 mod installer_handoff;
 mod installer_shell;
 pub(crate) mod keyboard;
+#[cfg(feature = "flutter")]
+mod ruang;
 mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;

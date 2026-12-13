@@ -22,6 +22,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
+import 'package:flutter_hbb/models/tablet_viewport.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
@@ -2289,6 +2290,7 @@ class CanvasModel with ChangeNotifier {
   // `isMobileCanvasChanged` is used to avoid canvas reset when changing the input method
   // after showing the soft keyboard.
   bool isMobileCanvasChanged = false;
+  TabletViewport? _tabletViewport;
 
   final ScrollController _horizontal = ScrollController();
   final ScrollController _vertical = ScrollController();
@@ -2350,6 +2352,12 @@ class CanvasModel with ChangeNotifier {
 
   Size getSize() {
     final mediaData = MediaQueryData.fromView(ui.window);
+    final tablet = _tabletViewport;
+    if (tablet != null &&
+        mediaData.viewInsets.bottom == 0 &&
+        parent.target?.cursorModel.lastKeyboardIsVisible != true) {
+      return tablet.size;
+    }
     final size = mediaData.size;
     // If minimized, w or h may be negative here.
     double w = size.width - leftToEdge - rightToEdge;
@@ -2394,9 +2402,35 @@ class CanvasModel with ChangeNotifier {
 
   updateSize() => _size = getSize();
 
+  void setTabletViewport(TabletViewport? value) {
+    _tabletViewport = value;
+    if (value == null) {
+      _lastViewStyle = ViewStyle.defaultViewStyle();
+      updateViewStyle();
+    } else {
+      _fitTabletViewport();
+    }
+  }
+
+  bool _fitTabletViewport({bool notify = true}) {
+    final tablet = _tabletViewport;
+    if (tablet == null) return false;
+    final rect = parent.target?.ffiModel.rect;
+    if (rect == null || rect.isEmpty || getSize() != tablet.size) return false;
+    final view = tablet.transform(rect.size);
+    _size = tablet.size;
+    _x = view.x;
+    _y = view.y;
+    _scale = view.scale;
+    _devicePixelRatio =
+        WidgetsBinding.instance.platformDispatcher.views.first.devicePixelRatio;
+    if (notify) notifyListeners();
+    return true;
+  }
+
   updateViewStyle({refreshMousePos = true, notify = true}) async {
     final style = await bind.sessionGetViewStyle(sessionId: sessionId);
-    if (style == null) {
+    if (style == null || _fitTabletViewport(notify: notify)) {
       return;
     }
 
@@ -2567,6 +2601,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   void moveDesktopMouse(double x, double y) {
+    // A physical pointer must not pan the centered workspace off its anchor.
+    if (_tabletViewport?.inches != null) return;
     if (size.width == 0 || size.height == 0) {
       return;
     }
@@ -2769,6 +2805,7 @@ class CanvasModel with ChangeNotifier {
 
   // For reset canvas to the last view style
   reset() {
+    if (_fitTabletViewport()) return;
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
@@ -2780,6 +2817,7 @@ class CanvasModel with ChangeNotifier {
   }
 
   clear() {
+    _tabletViewport = null;
     _x = 0;
     _y = 0;
     _scale = 1.0;

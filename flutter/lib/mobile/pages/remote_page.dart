@@ -5,9 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/adaptive_display.dart';
+import 'package:flutter_hbb/mobile/widgets/adaptive_display_options.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_keys.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -91,6 +94,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
+  bool _showRuangKeys = false;
   String _value = '';
   Orientation? _currentOrientation;
   final _uniqueKey = UniqueKey();
@@ -109,6 +113,46 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
+
+  late final _adaptive = AdaptiveDisplay(
+    monitor: _activeMonitor,
+    project: gFFI.canvasModel.setTabletViewport,
+    request: (display, target) => bind.sessionChangeResolution(
+      sessionId: sessionId,
+      display: display,
+      width: target.width,
+      height: target.height,
+    ),
+  );
+
+  AdaptiveMonitor? _activeMonitor() {
+    final model = gFFI.ffiModel;
+    final pi = model.pi;
+    final d = pi.tryGetDisplayIfNotAllDisplay();
+    if (!mounted ||
+        gFFI.closed ||
+        gFFI.id != widget.id ||
+        !model.isPeerWindows ||
+        !model.keyboard ||
+        model.viewOnly ||
+        !pi.isSet.value ||
+        model.waitForFirstImage.value ||
+        d == null ||
+        d.width <= 0 ||
+        d.height <= 0) {
+      return null;
+    }
+    return AdaptiveMonitor(
+      index: pi.currentDisplay,
+      count: pi.displays.length,
+      current: (width: d.width, height: d.height),
+      virtual: d.isVirtualDisplayResolution,
+      modes: [
+        for (final mode in pi.resolutions)
+          (width: mode.width, height: mode.height),
+      ],
+    );
+  }
 
   final TextEditingController _textController =
       TextEditingController(text: initText);
@@ -168,6 +212,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
     });
     WidgetsBinding.instance.addObserver(this);
+    if (isMobile) gFFI.ffiModel.addListener(_adaptive.validate);
 
     inputModel.keyboardInputAllowed = true;
 
@@ -186,6 +231,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    if (isMobile) {
+      gFFI.ffiModel.removeListener(_adaptive.validate);
+      _adaptive.dispose();
+    }
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -225,6 +274,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (isMobile) _adaptive.pause(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }
@@ -482,11 +532,35 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     });
   }
 
-  Widget _bottomWidget() => _showGestureHelp
-      ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
-          ? getBottomAppBar()
-          : Offstage());
+  bool _canUseRuangKeys() =>
+      isMobile &&
+      _activeMonitor() != null &&
+      !inputModel.isViewCamera &&
+      inputModel.keyboardInputAllowed &&
+      !bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: 'allow_swap_key');
+
+  Widget _bottomWidget() {
+    if (_showGestureHelp) return getGestureHelp();
+    if (!_showBar || gFFI.ffiModel.pi.displays.isEmpty) return Offstage();
+    if (!_showRuangKeys) return getBottomAppBar();
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      RuangKeys(
+        canSend: _canUseRuangKeys,
+        onKey: (key) => bind.sessionInputKey(
+          sessionId: sessionId,
+          name: key.name,
+          down: false,
+          press: true,
+          alt: key.alt,
+          ctrl: key.ctrl,
+          shift: key.shift,
+          command: false,
+        ),
+      ),
+      getBottomAppBar(),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -554,8 +628,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     child: isWebDesktop
                         ? getBodyForDesktopWithListener()
                         : SafeArea(
-                            child:
-                                OrientationBuilder(builder: (ctx, orientation) {
+                            child: LayoutBuilder(builder: (ctx, constraints) {
+                              final area = constraints.biggest;
+                              final orientation = area.width > area.height
+                                  ? Orientation.landscape
+                                  : Orientation.portrait;
+                              if (isMobile) {
+                                _adaptive.observe(area,
+                                    keyboard: View.of(ctx).viewInsets.bottom > 0);
+                              }
                               if (_currentOrientation != orientation) {
                                 Timer(const Duration(milliseconds: 200), () {
                                   gFFI.dialogManager
@@ -629,7 +710,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         icon: Icon(Icons.tv),
                         onPressed: () {
                           setState(() => _showEdit = false);
-                          showOptions(context, widget.id, gFFI.dialogManager);
+                          showOptions(context, widget.id, gFFI.dialogManager,
+                              adaptive: isMobile ? _adaptive : null);
                         },
                       )
                   ] +
@@ -694,6 +776,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       },
                     ),
                   ]),
+          if (isMobile &&
+              MediaQuery.sizeOf(context).width >= 520 &&
+              _canUseRuangKeys())
+            IconButton(
+              tooltip: 'Ruang · Ctrl+P / Ctrl+S',
+              color: Colors.white,
+              icon: Icon(_showRuangKeys ? Icons.code_off : Icons.code),
+              onPressed: () => setState(() => _showRuangKeys = !_showRuangKeys),
+            ),
           Obx(() => IconButton(
                 color: Colors.white,
                 icon: Icon(Icons.expand_more),
@@ -1299,7 +1390,8 @@ class CursorPaint extends StatelessWidget {
 }
 
 void showOptions(
-    BuildContext context, String id, OverlayDialogManager dialogManager) async {
+    BuildContext context, String id, OverlayDialogManager dialogManager,
+    {AdaptiveDisplay? adaptive}) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -1325,6 +1417,7 @@ void showOptions(
       children.add(InkWell(
           onTap: () {
             if (i == cur) return;
+            adaptive?.stop();
             openMonitorInTheSameTab(i, gFFI, pi);
             gFFI.dialogManager.dismissAll();
           },
@@ -1387,7 +1480,32 @@ void showOptions(
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
     var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
+    final monitor = adaptive?.monitor();
     final radios = [
+      if (adaptive != null && monitor != null)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.tablet_mac),
+          title: const Text('Ruang'),
+          selected: adaptive.mode != FitMode.off,
+          subtitle: Text('Monitor ${monitor.index + 1}  ·  '
+              '${monitor.current.width} × ${monitor.current.height}'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            close();
+            dialogManager.show((_, dismiss, context) {
+              return CustomAlertDialog(
+                title: const Text('Ruang'),
+                content: AdaptiveDisplayOptions(
+                  controller: adaptive,
+                  monitor: monitor,
+                  close: () => dismiss(),
+                ),
+              );
+            }, clickMaskDismiss: true, backDismiss: true)
+                .then((_) => _disableAndroidSoftKeyboard());
+          },
+        ),
       for (var e in viewStyleRadios)
         Obx(() => getRadio<String>(
             e.child,
@@ -1395,6 +1513,7 @@ void showOptions(
             viewStyle.value,
             e.onChanged != null
                 ? (v) {
+                    adaptive?.stop();
                     e.onChanged?.call(v);
                     if (v != null) viewStyle.value = v;
                   }
@@ -1480,7 +1599,7 @@ void showOptions(
     }
 
     var popupDialogMenus = List<Widget>.empty(growable: true);
-    final resolution = getResolutionMenu(gFFI, id);
+    final resolution = getResolutionMenu(gFFI, id, adaptive: adaptive);
     if (resolution != null) {
       popupDialogMenus.add(ListTile(
         contentPadding: EdgeInsets.zero,
@@ -1545,7 +1664,7 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
   );
 }
 
-TTextMenu? getResolutionMenu(FFI ffi, String id) {
+TTextMenu? getResolutionMenu(FFI ffi, String id, {AdaptiveDisplay? adaptive}) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
   final resolutions = pi.resolutions;
@@ -1566,6 +1685,7 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                   '${display.width}x${display.height}',
                   (value) {
                     close();
+                    adaptive?.stop(restore: false);
                     bind.sessionChangeResolution(
                       sessionId: ffi.sessionId,
                       display: pi.currentDisplay,

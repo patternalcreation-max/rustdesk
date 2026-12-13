@@ -1,0 +1,96 @@
+name: Ruang iPad
+
+on:
+  push:
+    branches: [ruang/ipad-layout]
+    paths:
+      - '.github/workflows/ruang-ios.yml'
+      - 'flutter/lib/mobile/**'
+      - 'flutter/lib/models/**'
+      - 'flutter/ios/**'
+      - 'flutter/test/adaptive_display_test.dart'
+      - 'flutter/test/ruang_keys_test.dart'
+      - 'src/flutter_ffi.rs'
+      - 'Cargo.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ruang-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge:
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: false
+
+  ios:
+    name: iPadOS arm64 (unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 70
+    env:
+      FLUTTER_VERSION: '3.24.5'
+      VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Prepare SDK and packages
+        run: |
+          brew install nasm yasm
+          git -C "$FLUTTER_ROOT" apply "$GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+          cd flutter
+          flutter pub get --enforce-lockfile
+          flutter precache --ios
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: '1.75'
+          targets: aarch64-apple-ios
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Build codecs
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet arm64-ios --x-install-root="$VCPKG_ROOT/installed"
+      - name: Wait for this run's native bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in {1..40}; do
+            if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --name bridge-artifact; then
+              test -s src/bridge_generated.rs
+              test -s flutter/lib/generated_bridge.dart
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
+      - name: Check tablet controls
+        working-directory: flutter
+        run: flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart
+      - name: Build the RustDesk core
+        run: cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
+      - name: Build without signing or distribution
+        working-directory: flutter
+        run: |
+          flutter build ios --release --no-codesign --no-pub
+          test -x build/ios/iphoneos/Runner.app/Runner
+          ditto -c -k --keepParent build/ios/iphoneos/Runner.app Ruang-iPad-unsigned.zip
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Ruang-iPad-unsigned
+          path: flutter/Ruang-iPad-unsigned.zip
+          if-no-files-found: error
+          retention-days: 7
