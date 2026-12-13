@@ -10,7 +10,9 @@ import 'package:flutter_hbb/mobile/widgets/adaptive_display_options.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_glide.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_keys.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_mouse_controls.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -92,7 +94,7 @@ class RemotePage extends StatefulWidget {
 
 class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _timer;
-  bool _showBar = !isWebDesktop;
+  final _showBar = ValueNotifier(!isWebDesktop);
   bool _showGestureHelp = false;
   bool _showRuangKeys = false;
   String _value = '';
@@ -113,6 +115,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
+
+  late final _glide = RuangGlide(
+    allowed: () =>
+        mounted &&
+        !gFFI.closed &&
+        gFFI.id == widget.id &&
+        gFFI.ffiModel.isPeerWindows &&
+        gFFI.ffiModel.pi.isSet.value &&
+        !gFFI.ffiModel.waitForFirstImage.value &&
+        !gFFI.ffiModel.touchMode &&
+        !inputModel.isPhysicalMouse.value &&
+        !inputModel.relativeMouseMode.value &&
+        inputModel.keyboardPerm &&
+        !inputModel.isViewOnly &&
+        !inputModel.isViewCamera &&
+        !isSpecialHoldDragActive,
+    move: (delta) => gFFI.cursorModel.updatePan(delta, Offset.zero, false),
+  );
 
   late final _adaptive = AdaptiveDisplay(
     monitor: _activeMonitor,
@@ -231,6 +251,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    _showBar.dispose();
+    if (isIOS) _glide.dispose();
     if (isMobile) {
       gFFI.ffiModel.removeListener(_adaptive.validate);
       _adaptive.dispose();
@@ -274,6 +296,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (isIOS && state != AppLifecycleState.resumed) _glide.stop();
     if (isMobile) _adaptive.pause(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
@@ -542,7 +565,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _bottomWidget() {
     if (_showGestureHelp) return getGestureHelp();
-    if (!_showBar || gFFI.ffiModel.pi.displays.isEmpty) return Offstage();
+    if (!_showBar.value || gFFI.ffiModel.pi.displays.isEmpty) return Offstage();
     if (!_showRuangKeys) return getBottomAppBar();
     return Column(mainAxisSize: MainAxisSize.min, children: [
       RuangKeys(
@@ -566,14 +589,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    final showActionButton =
+        !_showBar.value || keyboardIsVisible || _showGestureHelp;
 
     return WillPopScope(
       onWillPop: () async {
         clientClose(sessionId, gFFI);
         return false;
       },
-      child: Scaffold(
+      child: _withGlide(Scaffold(
           // workaround for https://github.com/rustdesk/rustdesk/issues/3131
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
@@ -599,7 +623,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       } else if (_showGestureHelp) {
                         _showGestureHelp = false;
                       } else {
-                        _showBar = !_showBar;
+                        _showBar.value = true;
                       }
                     });
                   }),
@@ -653,6 +677,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                         : RawTouchGestureDetectorRegion(
                                             child: getBodyForMobile(),
                                             ffi: gFFI,
+                                            onMousePan: isIOS
+                                                ? _glide.cursorMoved
+                                                : null,
                                           )),
                               );
                             }),
@@ -661,9 +688,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 })
               ],
             )),
-          )),
+          ))),
     );
   }
+
+  Widget _withGlide(Widget child) => isIOS ? _glide.listen(child) : child;
 
   bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
       remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
@@ -804,7 +833,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
                     ? null
                     : () {
-                        setState(() => _showBar = !_showBar);
+                        if (isIOS && inputModel.relativeMouseMode.value) {
+                          inputModel.setRelativeMouseMode(false);
+                        }
+                        setState(() => _showBar.value = false);
                       },
               )),
         ],
@@ -816,6 +848,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.ffiModel.isPeerAndroid &&
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
+
+  Widget _mouseControls(Widget controls) => isIOS
+      ? RuangMouseControls(barVisible: _showBar, child: controls)
+      : controls;
 
   // The key bar sits above the canvas, outside its gesture region: a touch on the bar must not
   // also reach the canvas recognizers, which would send it to the remote as a mouse event.
@@ -832,10 +868,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
-        if (gFFI.ffiModel.touchMode)
-          FloatingMouse(
-            ffi: gFFI,
-          ),
+        if (gFFI.ffiModel.touchMode) _mouseControls(FloatingMouse(ffi: gFFI)),
       ]);
 
   Widget getBodyForMobile() {
@@ -883,9 +916,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           // Holding a virtual button while another finger drags needs both pointers in the canvas
           // recognizers (isSpecialHoldDragActive), so these stay inside the gesture region.
           if (!gFFI.ffiModel.touchMode) {
-            paints.add(FloatingMouseWidgets(
-              ffi: gFFI,
-            ));
+            paints.add(_mouseControls(FloatingMouseWidgets(ffi: gFFI)));
           }
           return paints;
         }()));
@@ -1074,6 +1105,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             padding: EdgeInsets.symmetric(vertical: 10),
             child: GestureHelp(
               touchMode: gFFI.ffiModel.touchMode,
+              glide: isIOS && gFFI.ffiModel.isPeerWindows ? _glide : null,
               onTouchModeChange: (t) {
                 gFFI.ffiModel.toggleTouchMode();
                 final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';

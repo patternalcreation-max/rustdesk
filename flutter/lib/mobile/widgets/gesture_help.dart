@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_glide.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
@@ -42,12 +43,14 @@ class GestureHelp extends StatefulWidget {
       required this.touchMode,
       required this.onTouchModeChange,
       required this.virtualMouseMode,
+      this.glide,
       this.inputModel})
       : super(key: key);
   final bool touchMode;
   final OnTouchModeChange onTouchModeChange;
   final VirtualMouseMode virtualMouseMode;
   final InputModel? inputModel;
+  final RuangGlide? glide;
 
   @override
   State<StatefulWidget> createState() =>
@@ -121,6 +124,22 @@ class _GestureHelpState extends State<GestureHelp> {
                           });
                         },
                       ),
+                      if (!_touchMode && widget.glide != null)
+                        Transform.translate(
+                          offset: const Offset(-10.0, 0.0),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Checkbox(
+                              value: widget.glide!.enabled,
+                              onChanged: (v) => setState(
+                                  () => widget.glide!.enabled = v ?? false),
+                            ),
+                            InkWell(
+                              onTap: () => setState(() => widget.glide!.enabled =
+                                  !widget.glide!.enabled),
+                              child: const Text('Glide'),
+                            ),
+                          ]),
+                        ),
                       Transform.translate(
                         offset: const Offset(-10.0, 0.0),
                         child: Row(

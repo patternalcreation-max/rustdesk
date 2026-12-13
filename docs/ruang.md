@@ -27,6 +27,14 @@ Resolusi adaptif bersifat opsional dan dapat memengaruhi pengguna di PC. Pilihan
 
 Ketuk ikon **<>** pada toolbar iPad untuk membuka delapan shortcut. Di editor seperti VS Code, gunakan **Ctrl+Shift+P** untuk palet perintah, **Ctrl+P** untuk mencari file, **Ctrl+S** untuk menyimpan, dan **Ctrl+F** untuk mencari teks. Tersedia juga **Ctrl+Z**, **Ctrl+Y**, **Alt+Tab**, dan **Esc**. Perintah mengikuti aplikasi yang aktif. Baris ini memerlukan izin keyboard dan dinonaktifkan saat mode tukar tombol aktif. Sembunyikan toolbar untuk menambah ruang.
 
+### Kursor dan tombol mouse di iPad
+
+Dalam sesi Windows, ketuk ikon mouse di sebelah keyboard pada bar biru lalu pilih **Mode Mouse / Mouse mode**. **Glide** aktif secara default pada awal sesi. Geser cepat dengan satu jari dan angkat untuk meluncurkan kursor. Ketuk lagi untuk menghentikannya. Geser pelan atau berhenti sebentar sebelum mengangkat jari untuk memilih posisi dengan presisi. Matikan **Glide** di menu yang sama untuk menghentikan kursor saat jari terangkat.
+
+Ketuk **⌄** untuk menyembunyikan bar biru beserta tombol klik, roda gulir, dan joystick. Tombol **⌃** membuka bar dan menampilkan kembali kontrol yang sebelumnya diaktifkan. Saat bar ditutup, mode mouse relatif dinonaktifkan agar kursor biasa terlihat. Opsi **Tampilkan mouse virtual / Show virtual mouse** tetap mengikuti pilihanmu.
+
+Saat tombol tersembunyi, tap satu jari untuk klik kiri, tekan lama untuk klik kanan, atau ketuk dua kali lalu geser untuk menyeret. Glide hanya berlaku pada gerakan kursor satu jari. Mouse fisik, gerakan seret, dan gestur zoom memakai perilaku yang sudah ada.
+
 ## Memasang build pribadi
 
 Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 tanpa sertifikat atau profil Apple. File tersebut belum siap dipasang langsung. Untuk perangkat pribadi gunakan signing dengan akun milikmu dan bundle identifier unik agar tidak bentrok dengan aplikasi resmi. Gunakan [panduan Xcode dari Apple](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices) dan [panduan Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) jika diminta. Untuk Windows, [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) adalah opsi pihak ketiga untuk sideload pribadi yang memerlukan [pembaruan berkala](https://faq.altstore.io/altstore-classic/your-altstore). Jangan mengirim kredensial Apple ke repositori, log, atau chat.
@@ -35,7 +43,7 @@ Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 ta
 
 - Mode dua aplikasi memerlukan dua jendela biasa yang bisa diubah ukurannya di monitor yang sama. Minimum lebar aplikasi bisa membatasi slider. Coba satu aplikasi jika ukuran ditolak. Perubahan ukuran terjadi di PC asli.
 - Tampilan di klien dan tata letak di host memakai geometri yang sama. Pemilihan aplikasi berlangsung di Windows. Belum ada stream terpisah untuk setiap aplikasi atau sinkronisasi orientasi otomatis antarperangkat.
-- Sesudah menyiapkan SDK dan berkas bridge yang sesuai dengan build RustDesk, jalankan `flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart test/ruang_workspace_test.dart` dari direktori `flutter`. Uji unit Windows untuk tata letak berada di `src/platform/windows/ruang*.rs`.
+- Sesudah menyiapkan SDK dan berkas bridge yang sesuai dengan build RustDesk, jalankan `flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart test/ruang_workspace_test.dart test/ruang_glide_test.dart test/ruang_mouse_controls_test.dart` dari direktori `flutter`. Uji unit Windows untuk tata letak berada di `src/platform/windows/ruang*.rs`.
 - Uji manual yang disarankan mencakup fokus A/B, split horizontal dan vertikal, buka/tutup keyboard layar, putar perangkat, ubah ukuran jendela iPad, sembunyikan panel, gunakan tampilan biasa, lalu pulihkan posisi. Bandingkan dengan sesi tanpa Ruang aktif.
 
 ### Jalur lama yang perlu diuji ulang
@@ -45,7 +53,10 @@ Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 ta
 | `src/platform/windows.rs` | Memuat modul tata letak lokal khusus Windows agar Flutter bisa memilih dan mengembalikan posisi jendela. |
 | `flutter/lib/desktop/pages/desktop_tab_page.dart` | Menempatkan tombol Ruang di samping pengaturan jendela utama pada Windows yang mendukung sesi masuk. |
 | `flutter/windows/runner/flutter_window.h` dan `flutter_window.cpp` | Mengikat panel cepat ke siklus hidup mesin Flutter agar tetap bisa disentuh saat jendela utama diminimalkan. Popup hanya muncul ketika dua aplikasi dan panel dipilih. |
-| `flutter/lib/mobile/pages/remote_page.dart` | Mengukur area setelah safe area dan toolbar, membuka kontrol Ruang, membatalkan mode saat monitor atau hak input berubah, serta mengirim shortcut melalui API sesi yang ada. |
+| `flutter/lib/mobile/pages/remote_page.dart` | Mengukur area setelah safe area dan toolbar, membuka kontrol Ruang, mengikat kontrol mouse ke visibilitas bar di iPad, menghentikan Glide saat sesi nonaktif, serta mengirim shortcut melalui API sesi yang ada. |
+| `flutter/lib/mobile/widgets/gesture_help.dart` | Menyediakan sakelar Glide khusus mode mouse dalam sesi Windows di iOS. |
+| `flutter/lib/common/widgets/remote_input.dart` | Memberi tahu Glide saat gerakan lolos pemeriksaan gestur satu jari dan area yang memblokir input. Pemanggil lain tidak memasang callback. |
+| `flutter/lib/mobile/widgets/floating_mouse.dart` dan `floating_mouse_widgets.dart` | Melepas tombol, membatalkan timer, dan membersihkan area penangkap sentuhan saat kontrol disembunyikan, termasuk saat jari masih menekan tombol. |
 | `flutter/lib/models/model.dart` | Menjaga skala gambar dan koordinat input menggunakan transformasi yang sama. Membatasi pergeseran otomatis oleh mouse dan gestur satu jari saat area Ruang terpusat. Tanpa area aktif, perhitungan RustDesk lama tetap dipakai. |
 
 Transport, protokol, autentikasi, serta izin koneksi RustDesk tetap menggunakan implementasi hulu. Lihat [lisensi proyek](../LICENCE) untuk ketentuan distribusi.

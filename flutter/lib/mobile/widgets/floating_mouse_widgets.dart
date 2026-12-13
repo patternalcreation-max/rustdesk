@@ -142,7 +142,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _resetPosition();
+      if (mounted) _resetPosition();
     });
   }
 
@@ -173,6 +173,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
   @override
   void dispose() {
     _scrollTimer?.cancel();
+    if (_isMidDown) _inputModel.tapUp(MouseButtons.wheel);
     if (_lastBlockedRect != null) {
       _cursorModel.removeBlockedRect(_lastBlockedRect!);
     }
@@ -199,8 +200,12 @@ class _FloatingWheelState extends State<FloatingWheel> {
       IconData iconData) {
     return Listener(
       onPointerDown: onPointerDown,
-      onPointerUp: onPointerUp,
-      onPointerCancel: onPointerCancel,
+      onPointerUp: (event) {
+        if (mounted) onPointerUp(event);
+      },
+      onPointerCancel: (event) {
+        if (mounted) onPointerCancel(event);
+      },
       child: Container(
         width: _wheelWidth,
         height: 55,
@@ -266,12 +271,14 @@ class _FloatingWheelState extends State<FloatingWheel> {
               _inputModel.tapDown(MouseButtons.wheel);
             },
             onPointerUp: (event) {
+              if (!mounted) return;
               setState(() {
                 _isMidDown = false;
               });
               _inputModel.tapUp(MouseButtons.wheel);
             },
             onPointerCancel: (event) {
+              if (!mounted) return;
               setState(() {
                 _isMidDown = false;
               });
@@ -402,6 +409,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final currentOrientation = MediaQuery.of(context).orientation;
       _previousOrientation = currentOrientation;
       _resetPosition(currentOrientation);
@@ -549,6 +557,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   }
 
   void _onBodyPointerMoveUpdate(PointerMoveEvent event) {
+    if (!mounted) return;
     _cursorModel.blockEvents = true;
     // If move, it's a drag, not a tap.
     _isDragging = true;
@@ -634,14 +643,11 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
           if (_tapDownTimer != null) {
             _tapDownTimer!.cancel();
             _tapDownTimer = null;
-            // Fire tap down and up quickly.
-            _inputModel
-                .tapDown(_isLeft ? MouseButtons.left : MouseButtons.right)
-                .then(
-                    (_) => Future.delayed(const Duration(milliseconds: 50), () {
-                          _inputModel.tapUp(
-                              _isLeft ? MouseButtons.left : MouseButtons.right);
-                        }));
+            // The toolbar may disappear before the paired release is due.
+            final input = _inputModel;
+            final button = _isLeft ? MouseButtons.left : MouseButtons.right;
+            input.tapDown(button).then((_) => Future.delayed(
+                const Duration(milliseconds: 50), () => input.tapUp(button)));
           } else {
             // If it's not a quick tap, it could be a hold or drag.
             if (_remoteButtonDown) {
@@ -765,6 +771,7 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
     super.initState();
     widget.cursorModel.blockEvents = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _lastScreenSize = MediaQuery.of(context).size;
       _resetPosition();
     });
@@ -824,6 +831,16 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
     _continuousMoveTimer = null;
   }
 
+  void _finishPan() {
+    if (!mounted || !_isPressed) return;
+    _stopSendEventTimer();
+    widget.cursorModel.blockEvents = false;
+    setState(() {
+      _offset = Offset.zero;
+      _isPressed = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_isInitialized) {
@@ -854,7 +871,8 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
             _continuousMoveTimer?.cancel();
             _continuousMoveTimer =
                 periodic_immediate(const Duration(milliseconds: 20), () async {
-              if (_offset != Offset.zero) {
+              // periodic_immediate queues its first callback separately.
+              if (mounted && _isPressed && _offset != Offset.zero) {
                 _sendMovement(_offsetToPanDelta(_offset) * _moveStep * _speed);
               }
             });
@@ -863,18 +881,8 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
         onPanUpdate: (details) {
           _updateOffset(details.localPosition);
         },
-        onPanEnd: (details) {
-          setState(() {
-            _offset = Offset.zero;
-            _isPressed = false;
-          });
-          widget.cursorModel.blockEvents = false;
-
-          // 4. Critical step: On pan end, cancel all timers.
-          //    If it was a flick, this cancels the drag detection before it fires.
-          //    If it was a drag, this stops the continuous movement.
-          _stopSendEventTimer();
-        },
+        onPanEnd: (_) => _finishPan(),
+        onPanCancel: _finishPan,
         child: CustomPaint(
           size: Size(_joystickRadius * 2, _joystickRadius * 2),
           painter: _JoystickPainter(

@@ -62,6 +62,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
   final bool isCamera;
+  final VoidCallback? onMousePan;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -69,6 +70,7 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.child,
     required this.ffi,
     this.isCamera = false,
+    this.onMousePan,
   });
 
   @override
@@ -418,6 +420,7 @@ class _RawTouchGestureDetectorRegionState
     if (inputModel.relativeMouseMode.value) {
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
     } else {
+      if (!handleTouch && !isSpecialHoldDragActive) widget.onMousePan?.call();
       await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
     }
   }

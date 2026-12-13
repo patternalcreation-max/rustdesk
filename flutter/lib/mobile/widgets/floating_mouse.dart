@@ -245,6 +245,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
         _CanvasScrollState(inputModel: _inputModel, canvasModel: _canvasModel);
     _cursorModel.blockEvents = false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _resetPosition();
       _resetCollapseTimer();
     });
@@ -368,6 +369,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _onMoveUpdateDelta(Offset delta) {
+    if (!mounted) return;
     _resetCollapseTimer();
     final context = this.context;
     final size = MediaQuery.of(context).size;
@@ -548,6 +550,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _handlePointerMove(PointerMoveEvent event) {
+    if (!mounted) return;
     _resetCollapseTimer();
     if (!_isScrolling || _scrollCenter == null || _lastSnappedAngle == null) {
       return;
@@ -577,6 +580,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
   }
 
   void _tryCancelScrolling() {
+    if (!mounted) return;
     _resetCollapseTimer();
     if (!_isScrolling) return;
     setState(() {
@@ -792,6 +796,22 @@ class _MouseBodyState extends State<MouseBody> {
   bool _midDown = false;
   bool _dragDown = false;
 
+  @override
+  void dispose() {
+    final input = widget.inputModel;
+    if (_leftDown) input?.tapUp(MouseButtons.left);
+    if (_rightDown) input?.tapUp(MouseButtons.right);
+    if (_midDown) input?.tapUp(MouseButtons.wheel);
+    widget.cancelCanvasScroll?.call();
+    super.dispose();
+  }
+
+  // A pointer can still finish on its original hit target after the toolbar
+  // disappears. dispose has already released the button in that case.
+  void _finishPress(VoidCallback release) {
+    if (mounted) setState(release);
+  }
+
   Widget _buildScrollUpDown(GlobalKey key, IconData iconData, double s) {
     return Container(
       key: key,
@@ -817,7 +837,7 @@ class _MouseBodyState extends State<MouseBody> {
           : null,
       onPointerUp: widget.inputModel != null
           ? (event) {
-              setState(() {
+              _finishPress(() {
                 _midDown = false;
                 widget.inputModel?.tapUp(MouseButtons.wheel);
                 widget.cancelCanvasScroll?.call();
@@ -826,7 +846,7 @@ class _MouseBodyState extends State<MouseBody> {
           : null,
       onPointerCancel: widget.inputModel != null
           ? (event) {
-              setState(() {
+              _finishPress(() {
                 _midDown = false;
                 widget.inputModel?.tapUp(MouseButtons.wheel);
                 widget.cancelCanvasScroll?.call();
@@ -907,7 +927,7 @@ class _MouseBodyState extends State<MouseBody> {
                                     }
                                   : null,
                               onPointerUp: widget.inputModel != null
-                                  ? (event) => setState(() {
+                                  ? (event) => _finishPress(() {
                                         _leftDown = false;
                                         widget.inputModel
                                             ?.tapUp(MouseButtons.left);
@@ -915,7 +935,7 @@ class _MouseBodyState extends State<MouseBody> {
                                       })
                                   : null,
                               onPointerCancel: widget.inputModel != null
-                                  ? (event) => setState(() {
+                                  ? (event) => _finishPress(() {
                                         _leftDown = false;
                                         widget.inputModel
                                             ?.tapUp(MouseButtons.left);
@@ -955,7 +975,7 @@ class _MouseBodyState extends State<MouseBody> {
                                     }
                                   : null,
                               onPointerUp: widget.inputModel != null
-                                  ? (event) => setState(() {
+                                  ? (event) => _finishPress(() {
                                         _rightDown = false;
                                         widget.inputModel
                                             ?.tapUp(MouseButtons.right);
@@ -963,7 +983,7 @@ class _MouseBodyState extends State<MouseBody> {
                                       })
                                   : null,
                               onPointerCancel: widget.inputModel != null
-                                  ? (event) => setState(() {
+                                  ? (event) => _finishPress(() {
                                         _rightDown = false;
                                         widget.inputModel
                                             ?.tapUp(MouseButtons.right);
@@ -1035,6 +1055,7 @@ class _MouseBodyState extends State<MouseBody> {
                       : null,
                   onPointerUp: widget.inputModel != null
                       ? (event) {
+                          if (!mounted) return;
                           setState(() {
                             _dragDown = false;
                           });
@@ -1043,6 +1064,7 @@ class _MouseBodyState extends State<MouseBody> {
                       : null,
                   onPointerCancel: widget.inputModel != null
                       ? (event) {
+                          if (!mounted) return;
                           setState(() {
                             _dragDown = false;
                           });
