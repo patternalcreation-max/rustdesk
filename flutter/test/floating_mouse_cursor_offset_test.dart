@@ -36,6 +36,7 @@ class _Input extends Fake implements InputModel {
     bool onExit = false,
     bool moveCanvas = true,
     bool edgeScroll = false,
+    VoidCallback? onPrimaryUp,
   }) {
     mouseOffsets.add(offset);
     return null;
