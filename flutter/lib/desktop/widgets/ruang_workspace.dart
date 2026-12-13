@@ -84,7 +84,22 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
       return;
     }
     final action = call.arguments;
-    if (action is! int || action < -1 || action > 3) return;
+    if (action is! int || action < -1 || action > 5) return;
+    if (action == 5) {
+      // Deliberately reveal only this window, without ending the layout.
+      await windowManager.restore();
+      if (mounted && _active) await windowManager.focus();
+      return;
+    }
+    if (action == 4) {
+      _share = switch (_share) {
+        60 => 50,
+        50 => 40,
+        _ => 60,
+      };
+      _apply(fromDock: true);
+      return;
+    }
     if (action == 3) {
       setState(() => _dockEnabled = false);
       _hideDock();
@@ -103,7 +118,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
     unawaited(_sendDock('hide'));
   }
 
-  Future<void> _sendDock(String method, [List<int>? args]) async {
+  Future<void> _sendDock(String method, [List<Object>? args]) async {
     try {
       await _dock.invokeMethod<void>(method, args);
     } catch (e) {
@@ -177,9 +192,14 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
       });
       if (_second >= 0 && _dockEnabled) {
         _dockVisible = true;
+        final a = _knownApp(_titles[_first]) ?? 'App A';
+        final b = _knownApp(_titles[_second]) ?? 'App B';
         unawaited(_sendDock('show', [
           area['x'], area['y'], area['w'], area['h'],
           _focus, _device, _stacked ? 1 : 0,
+          _share,
+          a == b ? 'A $a' : a,
+          a == b ? 'B $b' : b,
         ]));
       } else {
         _hideDock();
@@ -204,6 +224,8 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
   Widget _picker(bool primary) {
     final current = primary ? _first : _second;
     final other = primary ? _second : _first;
+    final slot = primary ? 'A · Jendela utama' : 'B · Jendela kedua';
+    final app = current < 0 ? null : _knownApp(_titles[current]);
     final fallback = primary ? 'Pilih jendela utama' : 'Tanpa jendela kedua';
     return DropdownButtonFormField<int>(
       isExpanded: true,
@@ -213,7 +235,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
         isDense: true,
         contentPadding: const EdgeInsets.fromLTRB(12, 11, 8, 11),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-        labelText: primary ? 'Aplikasi utama' : 'Aplikasi kedua',
+        labelText: app == null ? slot : '$slot · $app',
       ),
       items: [
         DropdownMenuItem(value: -1, child: Text(fallback)),
@@ -245,8 +267,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
     final ratio = _device.abs() == 11 ? 2420 / 1668 : 4 / 3;
     Widget panel(int i, int weight) {
       final first = i == 0;
-      final selected = first ? _first : _second;
-      final tone = first ? scheme.primary : scheme.onSurface;
+      final tone = first ? _indigo : scheme.onSurface;
       return Expanded(
         flex: weight,
         child: Container(
@@ -260,9 +281,9 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
             child: Padding(
               padding: const EdgeInsets.all(4),
               child: Text(
-                selected < 0 ? '1' : (first ? 'A' : 'B'),
+                first ? 'A' : 'B',
                 style: TextStyle(
-                  color: first ? scheme.onPrimary : tone,
+                  color: first ? Colors.white : tone,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -294,18 +315,89 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
     );
   }
 
+  static const _indigo = Color(0xff635beb);
+  static const _editors = {
+    'visual studio code': 'VS Code',
+    'visual studio code - insiders': 'VS Code',
+    'vs code': 'VS Code',
+    'cursor': 'Cursor',
+    'codex': 'Codex',
+    'windsurf': 'Windsurf',
+    'zed': 'Zed',
+  };
+  static const _browsers = {
+    'google chrome': 'Chrome',
+    'microsoft edge': 'Edge',
+    'mozilla firefox': 'Firefox',
+    'brave': 'Brave',
+    'vivaldi': 'Vivaldi',
+    'opera': 'Opera',
+  };
+
+  // Never pass document names, URLs or other title text to the dock.
+  static String? _knownApp(String title) {
+    final name = title.trim().toLowerCase().replaceAll('\u200b', '');
+    for (final apps in [_editors, _browsers]) {
+      for (final app in apps.entries) {
+        if (name == app.key ||
+            name.endsWith(' - ${app.key}') ||
+            name.endsWith(' — ${app.key}') ||
+            name.endsWith(' – ${app.key}')) {
+          return app.value;
+        }
+      }
+    }
+    return null;
+  }
+
+  Widget _windowShortcut() {
+    final swap = _first >= 0 && _second >= 0;
+    var a = _second, b = _first;
+    if (!swap) {
+      if (_first >= 0 || _second >= 0) return const SizedBox.shrink();
+      for (var i = 0; i < _titles.length; i++) {
+        final app = _knownApp(_titles[i]);
+        if (app == null) continue;
+        if (_editors.containsValue(app)) {
+          if (a >= 0) return const SizedBox.shrink();
+          a = i;
+        } else {
+          if (b >= 0) return const SizedBox.shrink();
+          b = i;
+        }
+      }
+      if (a < 0 || b < 0) return const SizedBox.shrink();
+    }
+    return TextButton.icon(
+      icon: Icon(swap ? Icons.swap_vert_rounded : Icons.code_rounded, size: 18),
+      label: Text(swap ? 'Tukar A/B' : 'Editor + browser'),
+      onPressed: () => setState(() {
+        _first = a;
+        _second = b;
+        _error = null;
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final colors = theme.colorScheme.copyWith(
+      primary: dark ? const Color(0xffa9a5ff) : _indigo,
+      secondary: dark ? const Color(0xffa9a5ff) : _indigo,
+      surface: dark ? const Color(0xff14171f) : Colors.white,
+    );
     final two = _second >= 0;
-    return Dialog(
+    final dialog = Dialog(
+      backgroundColor: colors.surface,
+      surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 496),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 20),
+          padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -314,8 +406,12 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                 children: [
                   Icon(Icons.tablet_mac_rounded, color: colors.primary),
                   const SizedBox(width: 10),
+                  Text('Ruang', style: theme.textTheme.titleLarge),
                   Expanded(
-                    child: Text('Ruang', style: theme.textTheme.titleLarge),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _active ? null : _windowShortcut(),
+                    ),
                   ),
                   if (!_active)
                     IconButton(
@@ -404,6 +500,20 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                 ],
               ),
               if (two)
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    for (final share in [60, 50, 40])
+                      ChoiceChip(
+                        showCheckmark: false,
+                        label: Text('$share:${100 - share}'),
+                        selected: _share == share,
+                        onSelected: (_) => setState(() => _share = share),
+                      ),
+                  ],
+                ),
+              if (two)
                 Row(
                   children: [
                     Text('A   $_share%'),
@@ -424,8 +534,8 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   value: _dockEnabled,
-                  title: const Text('Panel cepat A / A+B / B'),
-                  subtitle: const Text('Ganti fokus atau putar dari iPad'),
+                  title: const Text('Panel cepat di iPad'),
+                  subtitle: const Text('Atur fokus, rasio, dan orientasi'),
                   onChanged: (enabled) {
                     setState(() => _dockEnabled = enabled);
                     if (!enabled) _hideDock();
@@ -458,7 +568,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                       : colors.onSurface.withOpacity(.75),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
               Wrap(
                 alignment: WrapAlignment.end,
                 spacing: 10,
@@ -473,6 +583,10 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                       child: const Text('Pulihkan posisi'),
                     ),
                   FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _indigo,
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: _first < 0 ? null : () => _apply(),
                     icon: const Icon(Icons.view_quilt_outlined, size: 18),
                     label: Text(
@@ -485,6 +599,21 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
           ),
         ),
       ),
+    );
+    return Theme(
+      data: theme.copyWith(
+        colorScheme: colors,
+        inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+          filled: true,
+          fillColor: dark ? const Color(0xff212631) : const Color(0xfff4f5fa),
+        ),
+        chipTheme: theme.chipTheme.copyWith(
+          secondarySelectedColor: colors.primary.withAlpha(48),
+          selectedColor: colors.primary.withAlpha(48),
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        ),
+      ),
+      child: dialog,
     );
   }
 }
