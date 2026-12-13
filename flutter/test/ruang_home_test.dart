@@ -1,0 +1,99 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:flutter_hbb/mobile/widgets/ruang_home.dart';
+
+void main() {
+  late TextEditingController controller;
+  late FocusNode focus;
+  late List<String> submitted;
+  late bool settingsOpened;
+
+  setUp(() {
+    controller = TextEditingController();
+    focus = FocusNode();
+    submitted = [];
+    settingsOpened = false;
+  });
+
+  tearDown(() {
+    controller.dispose();
+    focus.dispose();
+  });
+
+  Widget home({double scale = 1, bool dark = false}) {
+    void submit() => submitted.add(controller.text);
+    return MaterialApp(
+      theme: dark ? ThemeData.dark() : ThemeData.light(),
+      home: Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(scale)),
+          child: RuangHome(
+            settingsLabel: 'Pengaturan',
+            onSettings: () => settingsOpened = true,
+            child: RuangConnection(
+              controller: controller,
+              onConnect: submit,
+              title: 'Koneksi baru',
+              connectLabel: 'Sambungkan',
+              field: RuangIdField(
+                controller: controller,
+                focusNode: focus,
+                onChanged: (_) {},
+                onConnect: submit,
+                hint: 'ID atau alamat IP',
+                clearLabel: 'Hapus',
+              ),
+              peersTitle: const Text('Sesi terkini'),
+              peers: const Placeholder(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  testWidgets('iPad shows the device library beside manual connection',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(home(dark: true));
+    expect(tester.getRect(find.text('Sesi terkini')).left,
+        greaterThan(tester.getRect(find.byType(TextField)).right));
+    await tester.enterText(find.byType(TextField), '123456789');
+    await tester.pump();
+    await tester.tap(find.text('Sambungkan'));
+    expect(submitted, ['123 456 789']);
+    await tester.tap(find.byTooltip('Hapus'));
+    await tester.pump();
+    expect(controller.text, isEmpty);
+    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull);
+    await tester.tap(find.byTooltip('Pengaturan'));
+    expect(settingsOpened, isTrue);
+  });
+
+  testWidgets(
+      'Split View supports large text, scrolling and keyboard submission',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 346));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(home(scale: 2));
+    await tester.enterText(find.byType(TextField), '192.0.2.1:21118');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pump();
+    expect(submitted, ['192.0.2.1:21118']);
+    final scrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(find.text('Sesi terkini'), 72,
+        scrollable: scrollable);
+    await tester.pumpAndSettle();
+    expect(find.text('Sesi terkini').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

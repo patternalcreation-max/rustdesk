@@ -10,9 +10,11 @@ import 'package:flutter_hbb/mobile/widgets/adaptive_display_options.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_dock.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_glide.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_keys.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_mouse_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_pointer.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:flutter_svg/svg.dart';
@@ -371,10 +373,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (isIOS) {
         _iosKeyboardWorkaroundTimer?.cancel();
         _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 100), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted ||
+              gFFI.chatModel.inputNode.hasFocus ||
+              gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
           _physicalFocusNode.unfocus();
           _iosKeyboardWorkaroundTimer = Timer(Duration(milliseconds: 50), () {
-            if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+            if (!mounted ||
+                gFFI.chatModel.inputNode.hasFocus ||
+                gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
             _physicalFocusNode.requestFocus();
           });
         });
@@ -386,6 +392,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
+        if (isIOS && gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
         _mobileFocusNode.requestFocus();
       });
     }
@@ -550,6 +557,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
+        if (isIOS && gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
         _mobileFocusNode.requestFocus();
       });
     });
@@ -566,6 +574,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget _bottomWidget() {
     if (_showGestureHelp) return getGestureHelp();
     if (!_showBar.value || gFFI.ffiModel.pi.displays.isEmpty) return Offstage();
+    if (isIOS) return _iosDock();
     if (!_showRuangKeys) return getBottomAppBar();
     return Column(mainAxisSize: MainAxisSize.min, children: [
       RuangKeys(
@@ -606,13 +615,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               ? null
               : FloatingActionButton(
                   mini: !keyboardIsVisible,
+                  tooltip: !isIOS
+                      ? null
+                      : keyboardIsVisible
+                          ? dockLabel('Hide keyboard', 'Tutup keyboard')
+                          : dockLabel('Show controls', 'Tampilkan kontrol'),
+                  shape: isIOS
+                      ? const StadiumBorder(
+                          side: BorderSide(color: Color(0xff4d5164)))
+                      : null,
                   child: Icon(
                     (keyboardIsVisible || _showGestureHelp)
                         ? Icons.expand_more
                         : Icons.expand_less,
                     color: Colors.white,
                   ),
-                  backgroundColor: MyTheme.accent,
+                  backgroundColor: isIOS ? const Color(0xff242933) : MyTheme.accent,
                   onPressed: () {
                     setState(() {
                       if (keyboardIsVisible) {
@@ -711,6 +729,114 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: child)
           : child,
     );
+  }
+
+  Widget _iosDock() {
+    final model = Provider.of<FfiModel>(context);
+    final canType = !model.viewOnly && model.keyboard;
+    final display = bind.mainGetBuildinOption(
+            key: kOptionHideToolbarDisplaySettings) !=
+        'Y';
+    final pointer = canType &&
+        !model.isPeerAndroid &&
+        bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
+            'Y';
+    return RuangDock(
+      host: model.pi.hostname,
+      touch: model.touchMode,
+      coding: _showRuangKeys,
+      canSend: _canUseRuangKeys,
+      onKey: (key) => bind.sessionInputKey(
+        sessionId: sessionId,
+        name: key.name,
+        down: false,
+        press: true,
+        alt: key.alt,
+        ctrl: key.ctrl,
+        shift: key.shift,
+        command: false,
+      ),
+      onCoding: () => setState(() => _showRuangKeys = !_showRuangKeys),
+      onClose: () => clientClose(sessionId, gFFI),
+      onChat: () => onPressedTextChat(widget.id),
+      onMore: () {
+        setState(() => _showEdit = false);
+        showActions(widget.id);
+      },
+      onKeyboard: canType ? openKeyboard : null,
+      onMobileActions: canType && model.isPeerAndroid
+          ? () => gFFI.dialogManager.toggleMobileActionsOverlay(ffi: gFFI)
+          : null,
+      onPointer: pointer ? _showPointer : null,
+      onDisplay: !display
+          ? null
+          : () {
+              setState(() => _showEdit = false);
+              showOptions(context, widget.id, gFFI.dialogManager,
+                  adaptive: _adaptive);
+            },
+      onFit: !display || _activeMonitor() == null
+          ? null
+          : () {
+              setState(() => _showEdit = false);
+              _showRuangOptions(gFFI.dialogManager, _adaptive);
+            },
+      onHide: model.waitForFirstImage.isTrue
+          ? null
+          : () {
+              if (inputModel.relativeMouseMode.value) {
+                inputModel.setRelativeMouseMode(false);
+              }
+              setState(() => _showBar.value = false);
+            },
+    );
+  }
+
+  void _showPointer() {
+    if (gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
+    final model = gFFI.ffiModel;
+    final mouse = model.virtualMouseMode;
+    final input = inputModel;
+    gFFI.dialogManager.show((refresh, dismiss, _) {
+      return _RuangOverlay(
+        onCancel: () => dismiss(),
+        content: ListenableBuilder(
+          listenable: mouse,
+          builder: (_, __) => Obx(() => RuangPointer(
+                touch: model.touchMode,
+                onTouch: (touch) {
+                  if (touch == model.touchMode) return;
+                  model.toggleTouchMode();
+                  if (model.touchMode) input.setRelativeMouseMode(false);
+                  bind.mainSetLocalOption(
+                      key: kOptionTouchMode, value: model.touchMode ? 'Y' : 'N');
+                  refresh(() {});
+                },
+                glide: model.isPeerWindows ? _glide.enabled : null,
+                onGlide: (enabled) => refresh(() => _glide.enabled = enabled),
+                virtualMouse: mouse.showVirtualMouse,
+                onVirtualMouse: () async {
+                  await mouse.toggleVirtualMouse();
+                  if (mounted && !mouse.showVirtualMouse) {
+                    input.setRelativeMouseMode(false);
+                  }
+                },
+                joystick: mouse.showVirtualJoystick,
+                onJoystick: () async {
+                  await mouse.toggleVirtualJoystick();
+                  if (mounted && !mouse.showVirtualJoystick) {
+                    input.setRelativeMouseMode(false);
+                  }
+                },
+                relative: input.relativeMouseMode.value,
+                onRelative: (enabled) => input.setRelativeMouseMode(enabled),
+                scale: mouse.virtualMouseScale,
+                onScale: mouse.setVirtualMouseScale,
+                close: () => dismiss(),
+              )),
+        ),
+      );
+    }, tag: _RuangOverlay.tag, clickMaskDismiss: true, backDismiss: true);
   }
 
   Widget getBottomAppBar() {
@@ -1434,11 +1560,35 @@ class CursorPaint extends StatelessWidget {
   }
 }
 
+// The session owns these overlays. Keep local keys in the panel and
+// let the session dialog manager remove it on disconnect.
+class _RuangOverlay extends CustomAlertDialog {
+  const _RuangOverlay({required super.content, required super.onCancel});
+  static const tag = 'ruang-session-panel';
+
+  @override
+  Widget build(BuildContext context) =>
+      RuangPanel(onCancel: () => onCancel?.call(), child: content);
+}
+
 void _showRuangOptions(
     OverlayDialogManager dialogManager, AdaptiveDisplay adaptive) {
   final monitor = adaptive.monitor();
-  if (monitor == null) return;
+  if (monitor == null || (isIOS && dialogManager.existing(_RuangOverlay.tag))) {
+    return;
+  }
   dialogManager.show((_, dismiss, context) {
+    if (isIOS) {
+      return _RuangOverlay(
+        onCancel: () => dismiss(),
+        content: AdaptiveDisplayOptions(
+          ios: true,
+          controller: adaptive,
+          monitor: monitor,
+          close: () => dismiss(),
+        ),
+      );
+    }
     return CustomAlertDialog(
       title: const Text('Ruang'),
       content: AdaptiveDisplayOptions(
@@ -1447,7 +1597,7 @@ void _showRuangOptions(
         close: () => dismiss(),
       ),
     );
-  }, clickMaskDismiss: true, backDismiss: true)
+  }, tag: isIOS ? _RuangOverlay.tag : null, clickMaskDismiss: true, backDismiss: true)
       .then((_) => _disableAndroidSoftKeyboard());
 }
 

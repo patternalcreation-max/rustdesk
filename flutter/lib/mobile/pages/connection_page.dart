@@ -15,7 +15,9 @@ import '../../common/widgets/peer_tab_page.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
+import '../../models/peer_tab_model.dart';
 import '../../models/platform_model.dart';
+import '../widgets/ruang_home.dart';
 import 'home_page.dart';
 
 /// Connection page for connecting to a remote peer.
@@ -67,6 +69,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
+        if (isIOS && !mounted) return;
         if (lastRemoteId != _idController.id) {
           setState(() {
             _idController.id = lastRemoteId;
@@ -80,6 +83,28 @@ class _ConnectionPageState extends State<ConnectionPage> {
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
+    if (isIOS) {
+      final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+      final language = lang.isEmpty || lang == 'default'
+          ? WidgetsBinding.instance.platformDispatcher.locale.languageCode
+          : lang;
+      return RuangConnection(
+        controller: _idController,
+        onConnect: onConnect,
+        title: language == 'id'
+            ? 'Koneksi baru'
+            : language == 'en'
+                ? 'New connection'
+                : translate('Connection'),
+        connectLabel: translate('Connect'),
+        field: _buildAutocomplete(language: language),
+        peersTitle: Consumer<PeerTabModel>(
+          builder: (_, model, __) => Text(model.tabTooltip(model.currentTab)),
+        ),
+        // Keep the original scale for the shared fixed-height peer tiles.
+        peers: MediaQuery.withNoTextScaling(child: const PeerTabPage()),
+      );
+    }
     return CustomScrollView(
       slivers: [
         SliverList(
@@ -100,6 +125,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Connects to the selected peer.
   void onConnect() {
     var id = _idController.id;
+    if (isIOS) _idFocusNode.unfocus();
     connect(context, id);
   }
 
@@ -145,6 +171,179 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         color: Colors.white, fontWeight: FontWeight.bold))));
   }
 
+  Widget _buildAutocomplete({String? language}) {
+    return RawAutocomplete<Peer>(
+      optionsBuilder: (TextEditingValue textEditingValue) {
+        if (textEditingValue.text == '') {
+          _autocompleteOpts = const Iterable<Peer>.empty();
+        } else if (_allPeersLoader.peers.isEmpty &&
+            !_allPeersLoader.isPeersLoaded) {
+          Peer emptyPeer = Peer(
+            id: '',
+            username: '',
+            hostname: '',
+            alias: '',
+            platform: '',
+            tags: [],
+            hash: '',
+            password: '',
+            forceAlwaysRelay: false,
+            rdpPort: '',
+            rdpUsername: '',
+            loginName: '',
+            device_group_name: '',
+            note: '',
+          );
+          _autocompleteOpts = [emptyPeer];
+        } else {
+          String textWithoutSpaces = textEditingValue.text.replaceAll(" ", "");
+          if (int.tryParse(textWithoutSpaces) != null) {
+            textEditingValue = TextEditingValue(
+              text: textWithoutSpaces,
+              selection: textEditingValue.selection,
+            );
+          }
+          String textToFind = textEditingValue.text.toLowerCase();
+
+          _autocompleteOpts = _allPeersLoader.peers
+              .where((peer) =>
+                  peer.id.toLowerCase().contains(textToFind) ||
+                  peer.username.toLowerCase().contains(textToFind) ||
+                  peer.hostname.toLowerCase().contains(textToFind) ||
+                  peer.alias.toLowerCase().contains(textToFind))
+              .toList();
+          _allPeersLoader.queryOnlines(_autocompleteOpts);
+        }
+        return _autocompleteOpts;
+      },
+      focusNode: _idFocusNode,
+      textEditingController: _idEditingController,
+      fieldViewBuilder: (BuildContext context,
+          TextEditingController fieldTextEditingController,
+          FocusNode fieldFocusNode,
+          VoidCallback onFieldSubmitted) {
+        if (isIOS) {
+          if (fieldTextEditingController.text != _idController.text) {
+            updateTextAndPreserveSelection(
+              fieldTextEditingController,
+              _idController.text,
+            );
+          }
+          return RuangIdField(
+            controller: fieldTextEditingController,
+            focusNode: fieldFocusNode,
+            onChanged: (text) => _idController.id = text,
+            onConnect: onConnect,
+            hint: language == 'id'
+                ? 'ID atau alamat IP'
+                : language == 'en'
+                    ? 'ID or IP address'
+                    : translate('Remote ID'),
+            clearLabel: translate('Clear'),
+          );
+        }
+        updateTextAndPreserveSelection(
+            fieldTextEditingController, _idController.text);
+        return AutoSizeTextField(
+          controller: fieldTextEditingController,
+          focusNode: fieldFocusNode,
+          minFontSize: 18,
+          autocorrect: false,
+          enableSuggestions: false,
+          keyboardType: TextInputType.visiblePassword,
+          // keyboardType: TextInputType.number,
+          onChanged: (String text) {
+            _idController.id = text;
+          },
+          style: const TextStyle(
+            fontFamily: 'WorkSans',
+            fontWeight: FontWeight.bold,
+            fontSize: 30,
+            color: MyTheme.idColor,
+          ),
+          decoration: InputDecoration(
+            labelText: translate('Remote ID'),
+            // hintText: 'Enter your remote ID',
+            border: InputBorder.none,
+            helperStyle: const TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+              color: MyTheme.darkGray,
+            ),
+            labelStyle: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 16,
+              letterSpacing: 0.2,
+              color: MyTheme.darkGray,
+            ),
+          ),
+          inputFormatters: [IDTextInputFormatter()],
+          onSubmitted: (_) {
+            onConnect();
+          },
+        );
+      },
+      onSelected: (option) {
+        setState(() {
+          _idController.id = option.id;
+          FocusScope.of(context).unfocus();
+        });
+      },
+      optionsViewBuilder: (BuildContext context,
+          AutocompleteOnSelected<Peer> onSelected, Iterable<Peer> options) {
+        options = _autocompleteOpts;
+        double maxHeight = options.length * 50;
+        if (options.length == 1) {
+          maxHeight = 52;
+        } else if (options.length == 3) {
+          maxHeight = 146;
+        } else if (options.length == 4) {
+          maxHeight = 193;
+        }
+        maxHeight = maxHeight.clamp(0, 200);
+        return Align(
+            alignment: Alignment.topLeft,
+            child: Container(
+                // Leave the connection button tappable below the iOS field.
+                margin: isIOS ? const EdgeInsets.only(top: 78) : null,
+                decoration: BoxDecoration(
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.3),
+                      blurRadius: 5,
+                      spreadRadius: 1,
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                    borderRadius: BorderRadius.circular(isIOS ? 16 : 5),
+                    child: Material(
+                        elevation: 4,
+                        child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: maxHeight,
+                              maxWidth: 320,
+                            ),
+                            child: _allPeersLoader.peers.isEmpty &&
+                                    !_allPeersLoader.isPeersLoaded
+                                ? Container(
+                                    height: 80,
+                                    child: Center(
+                                        child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    )))
+                                : ListView(
+                                    padding: EdgeInsets.only(top: 5),
+                                    children: options
+                                        .map((peer) => AutocompletePeerTile(
+                                            onSelect: () => onSelected(peer),
+                                            peer: peer))
+                                        .toList(),
+                                  ))))));
+      },
+    );
+  }
+
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
@@ -162,166 +361,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
               Expanded(
                 child: Container(
                   padding: const EdgeInsets.only(left: 16, right: 16),
-                  child: RawAutocomplete<Peer>(
-                    optionsBuilder: (TextEditingValue textEditingValue) {
-                      if (textEditingValue.text == '') {
-                        _autocompleteOpts = const Iterable<Peer>.empty();
-                      } else if (_allPeersLoader.peers.isEmpty &&
-                          !_allPeersLoader.isPeersLoaded) {
-                        Peer emptyPeer = Peer(
-                          id: '',
-                          username: '',
-                          hostname: '',
-                          alias: '',
-                          platform: '',
-                          tags: [],
-                          hash: '',
-                          password: '',
-                          forceAlwaysRelay: false,
-                          rdpPort: '',
-                          rdpUsername: '',
-                          loginName: '',
-                          device_group_name: '',
-                          note: '',
-                        );
-                        _autocompleteOpts = [emptyPeer];
-                      } else {
-                        String textWithoutSpaces =
-                            textEditingValue.text.replaceAll(" ", "");
-                        if (int.tryParse(textWithoutSpaces) != null) {
-                          textEditingValue = TextEditingValue(
-                            text: textWithoutSpaces,
-                            selection: textEditingValue.selection,
-                          );
-                        }
-                        String textToFind = textEditingValue.text.toLowerCase();
-
-                        _autocompleteOpts = _allPeersLoader.peers
-                            .where((peer) =>
-                                peer.id.toLowerCase().contains(textToFind) ||
-                                peer.username
-                                    .toLowerCase()
-                                    .contains(textToFind) ||
-                                peer.hostname
-                                    .toLowerCase()
-                                    .contains(textToFind) ||
-                                peer.alias.toLowerCase().contains(textToFind))
-                            .toList();
-                        _allPeersLoader.queryOnlines(_autocompleteOpts);
-                      }
-                      return _autocompleteOpts;
-                    },
-                    focusNode: _idFocusNode,
-                    textEditingController: _idEditingController,
-                    fieldViewBuilder: (BuildContext context,
-                        TextEditingController fieldTextEditingController,
-                        FocusNode fieldFocusNode,
-                        VoidCallback onFieldSubmitted) {
-                      updateTextAndPreserveSelection(
-                          fieldTextEditingController, _idController.text);
-                      return AutoSizeTextField(
-                        controller: fieldTextEditingController,
-                        focusNode: fieldFocusNode,
-                        minFontSize: 18,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        keyboardType: TextInputType.visiblePassword,
-                        // keyboardType: TextInputType.number,
-                        onChanged: (String text) {
-                          _idController.id = text;
-                        },
-                        style: const TextStyle(
-                          fontFamily: 'WorkSans',
-                          fontWeight: FontWeight.bold,
-                          fontSize: 30,
-                          color: MyTheme.idColor,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: translate('Remote ID'),
-                          // hintText: 'Enter your remote ID',
-                          border: InputBorder.none,
-                          helperStyle: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: MyTheme.darkGray,
-                          ),
-                          labelStyle: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 16,
-                            letterSpacing: 0.2,
-                            color: MyTheme.darkGray,
-                          ),
-                        ),
-                        inputFormatters: [IDTextInputFormatter()],
-                        onSubmitted: (_) {
-                          onConnect();
-                        },
-                      );
-                    },
-                    onSelected: (option) {
-                      setState(() {
-                        _idController.id = option.id;
-                        FocusScope.of(context).unfocus();
-                      });
-                    },
-                    optionsViewBuilder: (BuildContext context,
-                        AutocompleteOnSelected<Peer> onSelected,
-                        Iterable<Peer> options) {
-                      options = _autocompleteOpts;
-                      double maxHeight = options.length * 50;
-                      if (options.length == 1) {
-                        maxHeight = 52;
-                      } else if (options.length == 3) {
-                        maxHeight = 146;
-                      } else if (options.length == 4) {
-                        maxHeight = 193;
-                      }
-                      maxHeight = maxHeight.clamp(0, 200);
-                      return Align(
-                          alignment: Alignment.topLeft,
-                          child: Container(
-                              decoration: BoxDecoration(
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: Colors.black.withOpacity(0.3),
-                                    blurRadius: 5,
-                                    spreadRadius: 1,
-                                  ),
-                                ],
-                              ),
-                              child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(5),
-                                  child: Material(
-                                      elevation: 4,
-                                      child: ConstrainedBox(
-                                          constraints: BoxConstraints(
-                                            maxHeight: maxHeight,
-                                            maxWidth: 320,
-                                          ),
-                                          child: _allPeersLoader
-                                                      .peers.isEmpty &&
-                                                  !_allPeersLoader.isPeersLoaded
-                                              ? Container(
-                                                  height: 80,
-                                                  child: Center(
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                    strokeWidth: 2,
-                                                  )))
-                                              : ListView(
-                                                  padding:
-                                                      EdgeInsets.only(top: 5),
-                                                  children: options
-                                                      .map((peer) =>
-                                                          AutocompletePeerTile(
-                                                              onSelect: () =>
-                                                                  onSelected(
-                                                                      peer),
-                                                              peer: peer))
-                                                      .toList(),
-                                                ))))));
-                    },
-                  ),
+                  child: _buildAutocomplete(),
                 ),
               ),
               Obx(() => Offstage(

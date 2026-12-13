@@ -7,6 +7,7 @@ import '../../common.dart';
 import '../../common/widgets/chat_page.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
+import '../widgets/ruang_home.dart';
 import 'connection_page.dart';
 
 abstract class PageShape extends Widget {
@@ -72,7 +73,7 @@ class HomePageState extends State<HomePage> {
           }
           return false;
         },
-        child: Scaffold(
+        child: isIOS ? _ruangPage(context) : Scaffold(
           // backgroundColor: MyTheme.grayBg,
           appBar: AppBar(
             centerTitle: true,
@@ -104,6 +105,40 @@ class HomePageState extends State<HomePage> {
           ),
           body: _pages.elementAt(_selectedIndex),
         ));
+  }
+
+  Widget _ruangPage(BuildContext context) {
+    final page = _pages[_selectedIndex];
+    if (page is SettingsPage) {
+      final theme = Theme.of(context);
+      return Scaffold(
+        appBar: AppBar(
+          backgroundColor: theme.scaffoldBackgroundColor,
+          foregroundColor: theme.colorScheme.onSurface,
+          elevation: 0,
+          leading: _selectedIndex == 0
+              ? null
+              : BackButton(onPressed: () => setState(() => _selectedIndex = 0)),
+          title: Text(page.title),
+          actions: page.appBarActions,
+        ),
+        body: page,
+      );
+    }
+    // The app shell fixes text scale at 1. Restore Dynamic Type on the home screen.
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: MediaQueryData.fromView(View.of(context)).textScaler,
+      ),
+      child: RuangHome(
+        settingsLabel: _pages.last.title,
+        onSettings: () {
+          FocusScope.of(context).unfocus();
+          setState(() => _selectedIndex = _pages.length - 1);
+        },
+        child: page,
+      ),
+    );
   }
 
   Widget appTitle() {

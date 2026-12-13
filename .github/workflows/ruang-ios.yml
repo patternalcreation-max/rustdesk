@@ -13,6 +13,9 @@ on:
       - 'flutter/test/ruang_keys_test.dart'
       - 'flutter/test/ruang_glide_test.dart'
       - 'flutter/test/ruang_mouse_controls_test.dart'
+      - 'flutter/test/ruang_dock_test.dart'
+      - 'flutter/test/ruang_display_test.dart'
+      - 'flutter/test/ruang_home_test.dart'
       - 'src/flutter_ffi.rs'
       - 'Cargo.*'
   workflow_dispatch:
@@ -86,12 +89,19 @@ jobs:
           flutter test --no-pub test/adaptive_display_test.dart
           test/ruang_keys_test.dart test/ruang_glide_test.dart
           test/ruang_mouse_controls_test.dart
+          test/ruang_dock_test.dart test/ruang_display_test.dart
+          test/ruang_home_test.dart
       - name: Build the RustDesk core
         run: cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
       - name: Build without signing or distribution
         working-directory: flutter
         run: |
-          flutter build ios --release --no-codesign --no-pub --build-number=74
+          # Only this fork's iPad build uses the two-pane Ruang icon.
+          for icon in ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-*.png; do
+            pixels=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/ {print $2}')
+            sips -z "$pixels" "$pixels" ios/Ruang.png --out "$icon"
+          done
+          flutter build ios --release --no-codesign --no-pub --build-number=75
           test -x build/ios/iphoneos/Runner.app/Runner
           lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
           mkdir Payload

@@ -1,17 +1,20 @@
 import 'package:flutter/material.dart';
 
 import 'adaptive_display.dart';
+import 'ruang_display.dart';
 
 class AdaptiveDisplayOptions extends StatefulWidget {
   final AdaptiveDisplay controller;
   final AdaptiveMonitor monitor;
   final VoidCallback close;
+  final bool ios;
 
   const AdaptiveDisplayOptions({
     super.key,
     required this.controller,
     required this.monitor,
     required this.close,
+    this.ios = false,
   });
 
   @override
@@ -31,6 +34,14 @@ class _AdaptiveDisplayOptionsState extends State<AdaptiveDisplayOptions> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.ios) {
+      return RuangDisplay(
+        controller: widget.controller,
+        monitor: widget.monitor,
+        close: widget.close,
+        label: label,
+      );
+    }
     final screen = widget.monitor;
     final target = screen.bestFit(widget.controller.viewport, percent);
     final theme = Theme.of(context);

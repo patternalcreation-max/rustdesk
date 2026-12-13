@@ -15,7 +15,9 @@ Ruang adalah modifikasi RustDesk untuk bekerja dengan satu atau dua jendela Wind
 
 ## Menu klien iPad
 
-Di sesi interaktif dengan Windows, pilih ikon tablet **Ruang**. Jika layar sempit, buka ikon monitor lalu **Ruang**. Tombol memerlukan gambar sesi yang sudah siap, izin input, dan satu monitor aktif.
+Di iPad, layar awal menempatkan koneksi baru di sebelah daftar perangkat jika jendela cukup lebar. Untuk membuka pengaturan, ketuk roda gigi. Dalam jendela sempit, gulir ke bawah untuk melihat perangkat.
+
+Dalam sesi Windows, ketuk **Ruang** di bar bawah. Geser bagian tengah bar ke samping bila jendela sempit. Pratinjau menggambarkan ukuran dan posisi area monitor yang akan ditampilkan. Ubah ukuran dan orientasi untuk membandingkannya. Pilih **Terapkan** untuk menggunakan pilihanmu atau **Batal** untuk kembali. Tombol memerlukan gambar sesi yang sudah siap, izin input, dan satu monitor aktif.
 
 | Pilihan Windows | Pilihan iPad | Hasil |
 | --- | --- | --- |
@@ -25,13 +27,13 @@ Di sesi interaktif dengan Windows, pilih ikon tablet **Ruang**. Jika layar sempi
 
 Resolusi adaptif bersifat opsional dan dapat memengaruhi pengguna di PC. Pilihan ini memerlukan daftar mode layar atau layar virtual RustDesk IDD yang sudah tersedia. Monitor fisik yang tidak mendukung orientasi tertentu akan tetap memakai mode saat ini. Sebelum memutus koneksi, pilih **Tampilan biasa** lalu tunggu resolusi pulih. Pemulihan otomatis hanya dicoba saat monitor masih sama dan resolusi terakhir masih aktif. RustDesk dapat mengingat pilihan resolusi setelah sesi terputus.
 
-Ketuk ikon **<>** pada toolbar iPad untuk membuka delapan shortcut. Di editor seperti VS Code, gunakan **Ctrl+Shift+P** untuk palet perintah, **Ctrl+P** untuk mencari file, **Ctrl+S** untuk menyimpan, dan **Ctrl+F** untuk mencari teks. Tersedia juga **Ctrl+Z**, **Ctrl+Y**, **Alt+Tab**, dan **Esc**. Perintah mengikuti aplikasi yang aktif. Baris ini memerlukan izin keyboard dan dinonaktifkan saat mode tukar tombol aktif. Sembunyikan toolbar untuk menambah ruang.
+Ketuk **Kode / Code** atau ikon **<>** untuk melihat delapan pintasan. Panah kiri mengembalikan kontrol sesi. Tinggi tampilan desktop tetap sama saat berpindah. Di editor seperti VS Code, gunakan **Ctrl+Shift+P** untuk palet perintah, **Ctrl+P** untuk mencari file, **Ctrl+S** untuk menyimpan, dan **Ctrl+F** untuk mencari teks. Tersedia juga **Ctrl+Z**, **Ctrl+Y**, **Alt+Tab**, dan **Esc**. Perintah mengikuti aplikasi yang aktif. Baris ini memerlukan izin keyboard dan dinonaktifkan saat mode tukar tombol aktif. Sembunyikan toolbar untuk menambah ruang.
 
 ### Kursor dan tombol mouse di iPad
 
-Dalam sesi Windows, ketuk ikon mouse di sebelah keyboard pada bar biru lalu pilih **Mode Mouse / Mouse mode**. **Glide** aktif secara default pada awal sesi. Geser cepat dengan satu jari dan angkat untuk meluncurkan kursor. Ketuk lagi untuk menghentikannya. Geser pelan atau berhenti sebentar sebelum mengangkat jari untuk memilih posisi dengan presisi. Matikan **Glide** di menu yang sama untuk menghentikan kursor saat jari terangkat.
+Dalam sesi Windows, ketuk **Mouse** atau **Sentuh** pada bar bawah, lalu pilih **Mouse**. **Glide** aktif secara default pada awal sesi. Geser cepat dengan satu jari dan angkat untuk meluncurkan kursor. Ketuk lagi untuk menghentikannya. Geser pelan atau berhenti sebentar sebelum mengangkat jari untuk memilih posisi dengan presisi. Matikan **Glide** di menu yang sama untuk menghentikan kursor saat jari terangkat.
 
-Ketuk **⌄** untuk menyembunyikan bar biru beserta tombol klik, roda gulir, dan joystick. Tombol **⌃** membuka bar dan menampilkan kembali kontrol yang sebelumnya diaktifkan. Saat bar ditutup, mode mouse relatif dinonaktifkan agar kursor biasa terlihat. Opsi **Tampilkan mouse virtual / Show virtual mouse** tetap mengikuti pilihanmu.
+Ketuk **⌄** untuk menyembunyikan bar bawah beserta tombol klik, roda gulir, dan joystick. Tombol **⌃** membuka bar dan menampilkan kembali kontrol yang sebelumnya diaktifkan. Saat bar ditutup, mode mouse relatif dinonaktifkan agar kursor biasa terlihat. Opsi **Mouse virtual / Virtual mouse** tetap mengikuti pilihanmu.
 
 Saat tombol tersembunyi, tap satu jari untuk klik kiri, tekan lama untuk klik kanan, atau ketuk dua kali lalu geser untuk menyeret. Glide hanya berlaku pada gerakan kursor satu jari. Mouse fisik, gerakan seret, dan gestur zoom memakai perilaku yang sudah ada.
 
@@ -54,7 +56,10 @@ Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 ta
 | `flutter/lib/desktop/pages/desktop_tab_page.dart` | Menempatkan tombol Ruang di samping pengaturan jendela utama pada Windows yang mendukung sesi masuk. |
 | `flutter/windows/runner/flutter_window.h` dan `flutter_window.cpp` | Mengikat panel cepat ke siklus hidup mesin Flutter agar tetap bisa disentuh saat jendela utama diminimalkan. Popup hanya muncul ketika dua aplikasi dan panel dipilih. |
 | `flutter/lib/mobile/pages/remote_page.dart` | Mengukur area setelah safe area dan toolbar, membuka kontrol Ruang, mengikat kontrol mouse ke visibilitas bar di iPad, menghentikan Glide saat sesi nonaktif, serta mengirim shortcut melalui API sesi yang ada. |
-| `flutter/lib/mobile/widgets/gesture_help.dart` | Menyediakan sakelar Glide khusus mode mouse dalam sesi Windows di iOS. |
+| `flutter/lib/mobile/pages/home_page.dart` dan `connection_page.dart` | Memberi iOS layar koneksi dan akses pengaturan yang sesuai untuk iPad. Pencarian ID tetap memakai daftar dan alur koneksi yang sudah ada. |
+| `flutter/lib/mobile/widgets/adaptive_display_options.dart` | Membuka pratinjau ukuran di iOS sebelum menerapkan pilihan yang sama melalui pengendali lama. |
+| `flutter/lib/mobile/widgets/gesture_help.dart` | Mempertahankan panduan gestur lama. Di iOS, panel kursor menggantikannya dan mempertahankan opsi mouse serta Glide. |
+| `.github/workflows/ruang-ios.yml` | Menguji komponen baru dan mengemas ikon Ruang untuk membedakan build pribadi dari RustDesk di iPad. |
 | `flutter/lib/common/widgets/remote_input.dart` | Memberi tahu Glide saat gerakan lolos pemeriksaan gestur satu jari dan area yang memblokir input. Pemanggil lain tidak memasang callback. |
 | `flutter/lib/mobile/widgets/floating_mouse.dart` dan `floating_mouse_widgets.dart` | Melepas tombol, membatalkan timer, dan membersihkan area penangkap sentuhan saat kontrol disembunyikan, termasuk saat jari masih menekan tombol. |
 | `flutter/lib/models/model.dart` | Menjaga skala gambar dan koordinat input menggunakan transformasi yang sama. Membatasi pergeseran otomatis oleh mouse dan gestur satu jari saat area Ruang terpusat. Tanpa area aktif, perhitungan RustDesk lama tetap dipakai. |
