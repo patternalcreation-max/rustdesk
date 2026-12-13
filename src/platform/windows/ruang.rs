@@ -1,8 +1,11 @@
-//! Only the local picker can change the workspace. An authorized viewer can
-//! follow its iPad frame via the existing display metadata.
+//! The Windows picker owns the local workspace and grants optional, temporary
+//! permission for a connected controller to arrange a separate workspace.
 
 #[path = "ruang_layout.rs"]
 mod layout;
+#[cfg(feature = "flutter")]
+#[path = "ruang_remote.rs"]
+pub(crate) mod remote;
 
 use layout::{list_windows, Choice, Rect, Session};
 use serde_json::{json, Value};
@@ -20,6 +23,9 @@ struct Workspace {
     choices: Vec<Choice>,
     active: Option<Session>,
     bounds: Option<(Rect, Rect)>,
+    allow_remote: bool,
+    #[cfg(feature = "flutter")]
+    remote: Option<layout::windows::Pair>,
 }
 
 static DESKTOP: Mutex<Option<Workspace>> = Mutex::new(None);
@@ -35,6 +41,16 @@ pub(crate) fn preset() -> i32 {
 
 pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
     merge_layout(additions, display_count, preset());
+    let mut map = if additions.is_empty() {
+        serde_json::Map::new()
+    } else if let Ok(Value::Object(map)) = serde_json::from_str(additions) {
+        map
+    } else {
+        return;
+    };
+    // Text focus, window cards, targeted insertion and locally authorized layout.
+    map.insert("ruang_caps_v1".into(), Value::from(1 | 2 | 8 | 64));
+    *additions = Value::Object(map).to_string();
 }
 
 fn merge_layout(additions: &mut String, display_count: usize, preset: i32) {
@@ -65,6 +81,10 @@ impl Workspace {
     }
 
     fn start(&mut self, first: i32, second: i32) -> Result<Value, String> {
+        #[cfg(feature = "flutter")]
+        if self.remote.is_some() {
+            return Err("Pulihkan tata letak iPad terlebih dahulu.".into());
+        }
         if self.active.is_some() {
             return Err("Pulihkan tata letak sebelumnya dulu.".into());
         }
@@ -151,6 +171,18 @@ impl Workspace {
                 self.stop()?;
                 Ok(Value::Null)
             }
+            5 if (0..=2).contains(&a) => {
+                if a != 2 {
+                    self.allow_remote = a == 1;
+                    #[cfg(feature = "flutter")]
+                    if !self.allow_remote {
+                        if let Some(mut pair) = self.remote.take() {
+                            pair.restore()?;
+                        }
+                    }
+                }
+                Ok(Value::Bool(self.allow_remote))
+            }
             _ => Err("Tindakan tidak tersedia.".into()),
         }
     }
@@ -212,5 +244,20 @@ mod tests {
         assert!(w.start(99999, -1).is_err());
         assert!(w.arrange(2, 11, 56, -1, 0).is_err());
         assert!(w.stop().is_ok());
+    }
+
+    #[test]
+    fn ruang_capabilities_and_layout_permission_are_separate() {
+        let mut data = r#"{"idd_impl":"legacy"}"#.to_owned();
+        attach_layout(&mut data, 2);
+        let info: Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(info["ruang_caps_v1"], 75);
+        assert_eq!(info["idd_impl"], "legacy");
+        let mut w = Workspace::default();
+        for (op, expected) in [(2, false), (1, true), (2, true), (0, false)] {
+            assert_eq!(w.call(5, op, 0, 0, 0), Ok(json!(expected)));
+        }
+        assert!(w.call(5, 3, 0, 0, 0).is_err());
+        assert_eq!(Workspace::default().call(5, 2, 0, 0, 0), Ok(json!(false)));
     }
 }

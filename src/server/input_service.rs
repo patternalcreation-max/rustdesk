@@ -1916,6 +1916,23 @@ fn process_unicode(en: &mut Enigo, chr: u32) {
     }
 }
 
+// Keep the existing Unicode text path, but never queue an already verified
+// target behind other input or switch desktops to deliver a delayed insert.
+#[cfg(all(windows, feature = "flutter"))]
+pub(crate) fn ruang_insert(sequence: &str, ready: impl Fn() -> bool) -> bool {
+    let Ok(mut en) = ENIGO.try_lock() else {
+        return false;
+    };
+    let mut utf8 = [0; 4];
+    for ch in sequence.chars() {
+        if EXITING.load(Ordering::SeqCst) || !ready() {
+            return false;
+        }
+        process_seq(&mut en, ch.encode_utf8(&mut utf8));
+    }
+    true
+}
+
 fn process_seq(en: &mut Enigo, sequence: &str) {
     // On Wayland with uinput mode:
     // - pure ASCII printable sequence: input via key sequence (custom keyboard path)

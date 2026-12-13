@@ -20,6 +20,7 @@ class RuangButton extends StatelessWidget {
           barrierDismissible: false,
           builder: (_) => RuangWorkspace(
             request: native.call,
+            manageTablet: true,
             minimize: windowManager.minimize,
           ),
         );
@@ -36,11 +37,13 @@ class RuangButton extends StatelessWidget {
 
 class RuangWorkspace extends StatefulWidget {
   final RuangRequest request;
+  final bool manageTablet;
   final Future<void> Function() minimize;
 
   const RuangWorkspace({
     super.key,
     required this.request,
+    this.manageTablet = false,
     required this.minimize,
   });
 
@@ -54,6 +57,7 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
   int _first = -1, _second = -1, _device = 11, _share = 56, _focus = -1;
   bool _stacked = false, _active = false;
   bool _dockEnabled = true, _dockVisible = false;
+  bool? _tabletLayout;
   String? _error;
   String _area = '';
   Timer? _follow;
@@ -63,6 +67,14 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
     super.initState();
     windowManager.addListener(this);
     _dock.setMethodCallHandler(_onDockAction);
+    if (widget.manageTablet) {
+      try {
+        final value = widget.request(5, 2, 0, 0, 0);
+        if (value is bool) _tabletLayout = value;
+      } catch (_) {
+        // An older Windows library still supports the local picker.
+      }
+    }
     _reload();
   }
 
@@ -528,6 +540,22 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
                     ),
                     Text('${100 - _share}%   B'),
                   ],
+                ),
+              if (_tabletLayout != null)
+                SwitchListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: _tabletLayout!,
+                  title: const Text('Izinkan tata letak dari iPad'),
+                  subtitle: const Text('Sesi dengan izin kontrol bisa menata jendela hingga Ruang ditutup.'),
+                  onChanged: (enabled) {
+                    try {
+                      final value = widget.request(5, enabled ? 1 : 0, 0, 0, 0);
+                      if (value is bool) setState(() => _tabletLayout = value);
+                    } catch (_) {
+                      setState(() => _error = 'Izin belum berubah. Coba lagi.');
+                    }
+                  },
                 ),
               if (two)
                 SwitchListTile(

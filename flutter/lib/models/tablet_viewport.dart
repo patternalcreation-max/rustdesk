@@ -1,6 +1,49 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+/// A session-local bookmark. Coordinates are relative to this monitor, even
+/// when its origin is negative or the iPad rotates between visits.
+typedef RuangView = ({Offset center, double zoom});
+
+class RuangCanvas {
+  const RuangCanvas(this.area, this.image);
+
+  final Size area, image;
+  bool get valid =>
+      area.isFinite && !area.isEmpty && image.isFinite && !image.isEmpty;
+  double get fit =>
+      math.min(area.width / image.width, area.height / image.height);
+  double get fill =>
+      math.max(area.width / image.width, area.height / image.height);
+  double boundScale(double value) =>
+      value.clamp(fit, math.max(1.5, fill)).toDouble();
+
+  Offset settle(double scale, Offset offset) {
+    double axis(double gap, double position) =>
+        gap >= 0 ? gap / 2 : position.clamp(gap, 0.0).toDouble();
+    return Offset(
+      axis(area.width - image.width * scale, offset.dx),
+      axis(area.height - image.height * scale, offset.dy),
+    );
+  }
+
+  RuangView save(double scale, Offset offset) {
+    final point = (area.center(Offset.zero) - offset) / scale;
+    return (
+      center: Offset(point.dx / image.width, point.dy / image.height),
+      zoom: scale / fit,
+    );
+  }
+
+  ({Offset offset, double scale}) restore(RuangView view) {
+    final scale = boundScale(view.zoom * fit);
+    final point =
+        Offset(view.center.dx * image.width, view.center.dy * image.height);
+    final offset = area.center(Offset.zero) - point * scale;
+    return (scale: scale, offset: settle(scale, offset));
+  }
+}
+
 /// Maps the Windows workspace into the usable area below the safe insets.
 /// The centered frames intentionally include the Windows taskbar.
 class TabletViewport {

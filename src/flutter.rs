@@ -254,6 +254,9 @@ enum RenderType {
 pub struct FlutterHandler {
     // ui session id -> display handler data
     session_handlers: Arc<RwLock<HashMap<SessionID, SessionHandler>>>,
+    // Only the local requester can receive the corresponding answer. A
+    // remote peer never supplies the Dart UI session id.
+    ruang_requests: Arc<RwLock<HashMap<u64, SessionID>>>,
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     use_texture_render: Arc<AtomicBool>,
@@ -263,6 +266,7 @@ impl Default for FlutterHandler {
     fn default() -> Self {
         Self {
             session_handlers: Default::default(),
+            ruang_requests: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
             use_texture_render: Arc::new(
@@ -1133,6 +1137,18 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn handle_ruang_event(&self, reply: String) {
+        if reply.len() > 16 * 1024 {
+            return;
+        }
+        let Some(id) = serde_json::from_str::<serde_json::Value>(&reply)
+            .ok().and_then(|v| v.get("id")?.as_u64()) else { return };
+        let receiver = self.ruang_requests.write().unwrap().remove(&id);
+        if let Some(sid) = receiver {
+            self.push_event_to("ruang_event", &[("msg", json!(reply))], &[&sid]);
+        }
+    }
+
     fn handle_screenshot_resp(&self, sid: String, msg: String) {
         match SessionID::from_str(&sid) {
             Ok(sid) => self.push_event_to("screenshot", &[("msg", json!(msg))], &[&sid]),
@@ -1958,6 +1974,26 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
         match (m.get("k"), m.get("v")) {
             (Some(k), Some(v)) => match k.as_str() {
                 Some("touch") => session_send_touch_event(session_id, v, alt, ctrl, shift, command),
+                // Use the existing typed pointer bridge, then a separate
+                // optional session message on the wire. No synthetic clicks.
+                Some("ruang-v1") if msg.len() <= 65_600 => {
+                    let Some(id) = v.get("id").and_then(|v| v.as_u64()).filter(|id| *id > 0)
+                        else { return };
+                    let Some(session) = sessions::get_session_by_session_id(&session_id)
+                        else { return };
+                    let mut pending = session.ruang_requests.write().unwrap();
+                    if pending.contains_key(&id) {
+                        return;
+                    }
+                    if pending.len() >= 16 {
+                        if let Some(oldest) = pending.keys().copied().min() {
+                            pending.remove(&oldest);
+                        }
+                    }
+                    pending.insert(id, session_id);
+                    drop(pending);
+                    session.send_ruang_request(v.to_string());
+                }
                 _ => {}
             },
             _ => {}

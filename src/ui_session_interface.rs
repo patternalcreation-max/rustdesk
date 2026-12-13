@@ -450,6 +450,18 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
+    #[cfg(feature = "flutter")]
+    pub fn send_ruang_request(&self, request: String) {
+        if !self.is_default() || request.len() > 65_536 {
+            return;
+        }
+        let mut misc = Misc::new();
+        misc.set_ruang_event(request);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
+    }
+
     pub fn toggle_virtual_display(&self, index: i32, on: bool) {
         let mut misc = Misc::new();
         misc.set_toggle_virtual_display(ToggleVirtualDisplay {
@@ -1766,6 +1778,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {}
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
+    fn handle_ruang_event(&self, _reply: String) {}
     fn handle_terminal_response(&self, response: TerminalResponse);
 }
 

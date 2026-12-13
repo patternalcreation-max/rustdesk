@@ -819,6 +819,11 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::Message(msg) => {
                 let msg = self.trusted_device.outgoing(msg);
+                if !self.is_connected
+                    && matches!(msg.union.as_ref(), Some(message::Union::Misc(m)) if m.has_ruang_event())
+                {
+                    return true;
+                }
                 // The Flutter clipboard broadcast is process-wide, so a clipboard can reach this
                 // round's queue before the round has logged in; it is dropped here, on the round
                 // itself.
@@ -2492,6 +2497,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SupportedEncoding(e)) => {
                         log::info!("update supported encoding:{:?}", e);
                         self.handler.lc.write().unwrap().supported_encoding = e;
+                    }
+                    Some(misc::Union::RuangEvent(reply)) if self.is_connected => {
+                        self.handler.handle_ruang_event(reply);
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);

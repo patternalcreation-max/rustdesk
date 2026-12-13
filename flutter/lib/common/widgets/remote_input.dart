@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_navigation.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_trackpad.dart';
 
 import './gestures.dart';
@@ -65,6 +66,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final bool isCamera;
   final VoidCallback? onMousePan;
   final bool Function()? trackpadAllowed;
+  final RuangNavigation? ruangNavigation;
+  final VoidCallback? onPrimaryClick;
   late final InputModel inputModel = ffi.inputModel;
   late final FfiModel ffiModel = ffi.ffiModel;
 
@@ -74,6 +77,8 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     this.isCamera = false,
     this.onMousePan,
     this.trackpadAllowed,
+    this.ruangNavigation,
+    this.onPrimaryClick,
   });
 
   @override
@@ -107,6 +112,10 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  bool _holding = false;
+  int? _inputEpoch;
+  Duration? _sampleTime;
+  double _speed = 1;
   Offset _doubleFinerTapPosition = Offset.zero;
 
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
@@ -121,12 +130,43 @@ class _RawTouchGestureDetectorRegionState
   bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
+  bool get _suspended {
+    if (!mounted) return true;
+    final nav = widget.ruangNavigation;
+    return nav != null && (nav.blocked || _inputEpoch != nav.inputEpoch);
+  }
+
+  void _clicked() {
+    if (!_suspended && widget.onPrimaryClick != null &&
+        widget.trackpadAllowed?.call() != false) {
+      widget.onPrimaryClick?.call();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
+    final detector = RawGestureDetector(
       child: widget.child,
       gestures: makeGestures(context),
+    );
+    final nav = widget.ruangNavigation;
+    if (nav == null) return detector;
+    return Listener(
+      onPointerDown: (event) {
+        _inputEpoch = nav.inputEpoch;
+        _sampleTime = event.timeStamp;
+        _speed = 1;
+      },
+      onPointerMove: (event) {
+        final previous = _sampleTime;
+        _sampleTime = event.timeStamp;
+        if (previous == null || event.kind != PointerDeviceKind.touch) return;
+        final micros = (event.timeStamp - previous).inMicroseconds;
+        if (micros <= 0) return;
+        final speed = event.delta.distance * 1e6 / micros;
+        _speed = nav.cursorGain(speed);
+      },
+      child: detector,
     );
   }
 
@@ -160,7 +200,7 @@ class _RawTouchGestureDetectorRegionState
   onTapUp(TapUpDetails d) async {
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
@@ -170,18 +210,19 @@ class _RawTouchGestureDetectorRegionState
     if (handleTouch) {
       final isMoved =
           await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
-      if (isMoved) {
+      if (isMoved && !_suspended) {
         // If pan already handled 'down', don't send it again.
         if (lastTapDownDetails != null && !_touchModePanStarted) {
           await inputModel.tapDown(MouseButtons.left);
         }
         await inputModel.tapUp(MouseButtons.left);
+        if (lastTapDownDetails != null && !_touchModePanStarted) _clicked();
       }
     }
   }
 
   onTap() async {
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     // Filter duplicate touch tap events on iOS (Magic Mouse issue).
@@ -196,13 +237,16 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
+      final nav = widget.ruangNavigation;
+      if (nav != null && !await nav.prepareMouse()) return;
       await inputModel.tap(MouseButtons.left);
+      _clicked();
     }
   }
 
   onDoubleTapDown(TapDownDetails d) async {
     lastDeviceKind = d.kind;
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (handleTouch) {
@@ -214,7 +258,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onDoubleTap() async {
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (ffiModel.touchMode && ffi.cursorModel.lastIsBlocked) {
@@ -229,8 +273,11 @@ class _RawTouchGestureDetectorRegionState
       if (shouldBlockMouseModeEvent()) {
         return;
       }
+      final nav = widget.ruangNavigation;
+      if (nav != null && !await nav.prepareMouse()) return;
     }
     await inputModel.tap(MouseButtons.left);
+    if (_suspended) return;
     await inputModel.tap(MouseButtons.left);
   }
 
@@ -267,7 +314,7 @@ class _RawTouchGestureDetectorRegionState
 
   // for mobiles
   onLongPress() async {
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -281,6 +328,8 @@ class _RawTouchGestureDetectorRegionState
         if (shouldBlockMouseModeEvent()) {
           return;
         }
+        final nav = widget.ruangNavigation;
+        if (nav != null && !await nav.prepareMouse()) return;
       }
       await inputModel.tap(MouseButtons.right);
     } else {
@@ -329,17 +378,20 @@ class _RawTouchGestureDetectorRegionState
 
   onHoldDragStart(DragStartDetails d) async {
     lastDeviceKind = d.kind;
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
+      final nav = widget.ruangNavigation;
+      if (nav != null && !await nav.prepareMouse()) return;
+      _holding = true;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
 
   onHoldDragUpdate(DragUpdateDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (!handleTouch) {
@@ -349,6 +401,8 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onHoldDragEnd(DragEndDetails d) async {
+    if (widget.ruangNavigation != null && !_holding) return;
+    _holding = false;
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -358,6 +412,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanStart(BuildContext context, DragStartDetails d) async {
+    if (_suspended) return;
     final TapDownDetails? lastTapDownDetails = _lastTapDownDetails;
     _lastTapDownDetails = null;
     lastDeviceKind = d.kind ?? lastDeviceKind;
@@ -410,7 +465,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanUpdate(DragUpdateDetails d) async {
-    if (isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice()) {
       return;
     }
     if (ffi.cursorModel.shouldBlock(d.localPosition.dx, d.localPosition.dy)) {
@@ -424,7 +479,10 @@ class _RawTouchGestureDetectorRegionState
       await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
     } else {
       if (!handleTouch && !isSpecialHoldDragActive) widget.onMousePan?.call();
-      await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
+      final precise = widget.ruangNavigation != null && !handleTouch &&
+          !isSpecialHoldDragActive && !_holding;
+      await ffi.cursorModel.updatePan(
+          precise ? d.delta * _speed : d.delta, d.localPosition, handleTouch);
     }
   }
 
@@ -449,6 +507,10 @@ class _RawTouchGestureDetectorRegionState
   // stuck in the "started" state and cause issues such as the Magic Mouse
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
+    if (_touchModePanStarted && widget.ruangNavigation != null &&
+        !inputModel.relativeMouseMode.value) {
+      inputModel.sendMouse('up', MouseButtons.left);
+    }
     _touchModePanStarted = false;
   }
 
@@ -522,7 +584,13 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
-  get onHoldDragCancel => null;
+  get onHoldDragCancel => widget.ruangNavigation == null
+      ? null
+      : () {
+          if (!_holding) return;
+          _holding = false;
+          inputModel.sendMouse('up', MouseButtons.left);
+        };
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
       ? null
       : (d) {
@@ -540,6 +608,9 @@ class _RawTouchGestureDetectorRegionState
 
   bool _allowed(Offset point) =>
       mounted &&
+      !_holding &&
+      !_touchModePanStarted &&
+      widget.ruangNavigation?.blocked != true &&
       widget.trackpadAllowed?.call() == true &&
       !isSpecialHoldDragActive &&
       !ffi.cursorModel.shouldBlock(point.dx, point.dy);
@@ -548,6 +619,8 @@ class _RawTouchGestureDetectorRegionState
     _lastTapDownDetails = null;
     if (!_allowed(point) || inputModel.shouldIgnoreTouchTap(global)) return;
     if (handleTouch && !await ffi.cursorModel.move(point.dx, point.dy)) return;
+    final nav = widget.ruangNavigation;
+    if (!handleTouch && nav != null && !await nav.prepareMouse()) return;
     if (_allowed(point)) await inputModel.tap(MouseButtons.right);
   }
 
@@ -560,13 +633,29 @@ class _RawTouchGestureDetectorRegionState
           instance
             ..allowed = _allowed
             ..rightClick = _rightClick
-            ..scroll = (direction) {
+            ..onTouch = widget.ruangNavigation?.stopMomentum
+            ..onWheelEnd = widget.ruangNavigation?.wheelEnd
+            ..onTransformStart = (pinch) {
+              if (!canvasLocked) widget.ruangNavigation?.begin(pinch);
+            }
+            ..onTransformEnd = (cancelled) {
+              widget.ruangNavigation?.end(cancelled || canvasLocked || _suspended);
+            }
+            ..scroll = (direction) async {
+              final nav = widget.ruangNavigation;
+              if (nav != null && !await nav.prepareMouse()) return;
+              if (_suspended) return;
               if (widget.trackpadAllowed?.call() == true) {
                 inputModel.scroll(direction);
               }
             }
             ..transform = (factor, center, delta) {
               if (canvasLocked) return;
+              final nav = widget.ruangNavigation;
+              if (nav != null) {
+                if (!_suspended) nav.transform(factor, center, delta);
+                return;
+              }
               if (factor != 1) ffi.canvasModel.updateScale(factor, center);
               ffi.canvasModel.panX(delta.dx);
               ffi.canvasModel.panY(delta.dy);

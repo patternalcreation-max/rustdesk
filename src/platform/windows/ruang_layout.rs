@@ -3,6 +3,10 @@
 
 use std::{mem, process};
 
+#[cfg(feature = "flutter")]
+#[path = "ruang_windows.rs"]
+pub(crate) mod windows;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub hwnd: isize,
@@ -366,6 +370,10 @@ impl Window {
         if current != *choice {
             return Err("Daftar aplikasi berubah. Muat ulang dan pilih kembali.".into());
         }
+        Self::from_identity(hwnd, id)
+    }
+
+    fn from_identity(hwnd: isize, id: Identity) -> Result<Self, String> {
         let mut original = Placement {
             size: mem::size_of::<Placement>() as u32,
             ..Default::default()

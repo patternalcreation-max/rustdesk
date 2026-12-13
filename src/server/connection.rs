@@ -16,6 +16,8 @@ use crate::keyboard::client::map_key_to_control_key;
 use crate::platform::WallPaperRemover;
 #[cfg(windows)]
 use crate::portable_service::client as portable_client;
+#[cfg(all(windows, feature = "flutter"))]
+use crate::platform::windows::ruang::remote as ruang;
 use crate::{
     client::{
         new_voice_call_request, new_voice_call_response, start_audio_thread, MediaData, MediaSender,
@@ -281,6 +283,8 @@ struct InputMouse {
 }
 
 enum MessageInput {
+    #[cfg(all(windows, feature = "flutter"))]
+    Ruang(ruang::Marker),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -439,6 +443,8 @@ pub struct Connection<'a> {
     audio_sender: Option<MediaSender>,
     // audio by the remote peer/client
     tx_input: std_mpsc::Sender<MessageInput>,
+    #[cfg(all(windows, feature = "flutter"))]
+    ruang: ruang::Host,
     // handle input messages
     video_ack_required: bool,
     server_audit_conn: String,
@@ -673,6 +679,8 @@ impl Connection<'_> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
             tx_input,
+            #[cfg(all(windows, feature = "flutter"))]
+            ruang: Default::default(),
             video_ack_required: false,
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
@@ -867,6 +875,10 @@ impl Connection<'_> {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(all(windows, feature = "flutter"))]
+                                if !enabled {
+                                    conn.ruang.revoke();
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
@@ -885,6 +897,10 @@ impl Connection<'_> {
                                 }
                             } else if &name == "clipboard" {
                                 conn.clipboard = enabled;
+                                #[cfg(all(windows, feature = "flutter"))]
+                                if !enabled {
+                                    conn.ruang.revoke_clipboard();
+                                }
                                 conn.send_permission(Permission::Clipboard, enabled).await;
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
                                     s.write().unwrap().subscribe(
@@ -1175,6 +1191,11 @@ impl Connection<'_> {
                     match &msg.union {
                         Some(message::Union::Misc(m)) => {
                             match &m.union {
+                                #[cfg(all(windows, feature = "flutter"))]
+                                Some(misc::Union::RuangEvent(_))
+                                    if !conn.is_authed_remote_conn()
+                                        || !conn.peer_keyboard_enabled()
+                                        || !conn.ruang.accepts_reply(instant.into()) => continue,
                                 Some(misc::Union::StopService(_)) => {
                                     conn.send_close_reason_no_retry("").await;
                                     conn.on_close("stop service", false).await;
@@ -1345,6 +1366,8 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
+        #[cfg(all(windows, feature = "flutter"))]
+        let mut click = ruang::Click::default();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
@@ -1355,6 +1378,8 @@ impl Connection<'_> {
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
+                    #[cfg(all(windows, feature = "flutter"))]
+                    MessageInput::Ruang(marker) => marker.dispatch(&mut click),
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
                             &mouse_input.msg,
@@ -1364,6 +1389,8 @@ impl Connection<'_> {
                             mouse_input.simulate,
                             mouse_input.show_cursor,
                         );
+                        #[cfg(all(windows, feature = "flutter"))]
+                        click.applied(mouse_input.msg.mask, mouse_input.simulate);
                     }
                     MessageInput::Key((mut msg, press)) => {
                         // Set the press state to false, use `down` only in `handle_key()`.
@@ -2593,6 +2620,33 @@ impl Connection<'_> {
         s.send((Instant::now(), Arc::new(msg_out))).ok();
     }
 
+    #[cfg(all(windows, feature = "flutter"))]
+    fn ruang_request(&mut self, raw: &str) {
+        if !self.is_authed_remote_conn()
+            || !self.peer_keyboard_enabled()
+            || self.closed
+            || raw.len() > ruang::MAX_INSERT_BYTES
+            || !ruang::on_desktop()
+        {
+            return;
+        }
+        let Some(tx) = self.inner.tx.clone() else {
+            return;
+        };
+        let clipboard = self.clipboard_enabled();
+        if let Some(marker) = self.ruang.request(raw, clipboard, move |issued, data| {
+            let mut misc = Misc::new();
+            misc.set_ruang_event(data);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            tx.send((issued.into(), Arc::new(msg))).is_ok()
+        }) {
+            if self.tx_input.send(MessageInput::Ruang(marker)).is_err() {
+                self.ruang.revoke();
+            }
+        }
+    }
+
     #[inline]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn input_mouse(
@@ -3360,6 +3414,8 @@ impl Connection<'_> {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
+                        #[cfg(all(windows, feature = "flutter"))]
+                        self.ruang.cancel_focus();
                         if is_left_up(&me) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
                         } else {
@@ -3428,6 +3484,8 @@ impl Connection<'_> {
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
+                        #[cfg(all(windows, feature = "flutter"))]
+                        self.ruang.cancel_focus();
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         self.input_pointer(pde, self.inner.id());
                     }
@@ -3499,6 +3557,8 @@ impl Connection<'_> {
                         return true;
                     }
                     if self.peer_keyboard_enabled() {
+                        #[cfg(all(windows, feature = "flutter"))]
+                        self.ruang.cancel_focus();
                         // https://github.com/rustdesk/rustdesk/issues/8633
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
 
@@ -4059,6 +4119,8 @@ impl Connection<'_> {
                     _ => {}
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    #[cfg(all(windows, feature = "flutter"))]
+                    Some(misc::Union::RuangEvent(raw)) => self.ruang_request(&raw),
                     Some(misc::Union::SwitchDisplay(s)) => {
                         self.handle_switch_display(s).await;
                     }
@@ -5213,6 +5275,10 @@ impl Connection<'_> {
         if let Ok(q) = o.disable_clipboard.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_clipboard = q == BoolOption::Yes;
+                #[cfg(all(windows, feature = "flutter"))]
+                if self.disable_clipboard {
+                    self.ruang.revoke_clipboard();
+                }
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
                         super::clipboard_service::NAME,
@@ -5225,6 +5291,10 @@ impl Connection<'_> {
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_keyboard = q == BoolOption::Yes;
+                #[cfg(all(windows, feature = "flutter"))]
+                if self.disable_keyboard {
+                    self.ruang.revoke();
+                }
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
                         super::clipboard_service::NAME,
@@ -5551,6 +5621,8 @@ impl Connection<'_> {
             return;
         }
         self.closed = true;
+        #[cfg(all(windows, feature = "flutter"))]
+        self.ruang.revoke();
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
@@ -7979,6 +8051,23 @@ mod test {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn ruang_session_scope_rejects_other_connection_types() {
+        let request = misc_msg(|m| m.set_ruang_event(r#"{"op":"windows","id":1}"#.into()));
+        for kind in [
+            AuthConnType::ViewCamera,
+            AuthConnType::FileTransfer,
+            AuthConnType::Terminal,
+            AuthConnType::PortForward,
+        ] {
+            assert!(Connection::authorized_message_scope_violation(kind, &request).is_some());
+        }
+        assert_eq!(
+            Connection::authorized_message_scope_violation(AuthConnType::Remote, &request),
+            None
+        );
     }
 
     #[test]

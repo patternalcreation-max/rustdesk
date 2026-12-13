@@ -7,6 +7,31 @@ void main() {
   final requests = <(int, int, int, int, int)>[];
   var minimized = false;
 
+  testWidgets('C5 remote layout requires an explicit local opt in', (tester) async {
+    final calls = <int>[];
+    await tester.pumpWidget(MaterialApp(home: RuangWorkspace(
+      manageTablet: true,
+      request: (op, a, b, c, d) {
+        if (op == 5) {
+          calls.add(a);
+          return a == 1;
+        }
+        return op == 0 ? ['Editor'] : null;
+      },
+      minimize: () async {},
+    )));
+    expect(calls, [2]);
+    final permission = find.text('Izinkan tata letak dari iPad');
+    for (var i = 0; i < 2; i++) {
+      await tester.ensureVisible(permission);
+      await tester.pumpAndSettle();
+      await tester.tap(permission);
+      await tester.pumpAndSettle();
+    }
+    expect(calls, [2, 1, 0]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   Future<void> open(WidgetTester tester, {bool fail = false}) async {
     requests.clear();
     minimized = false;

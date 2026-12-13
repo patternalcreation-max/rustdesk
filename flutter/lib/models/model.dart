@@ -20,6 +20,7 @@ import 'package:flutter_hbb/models/group_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
+import 'package:flutter_hbb/models/ruang_presentation.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/tablet_viewport.dart';
@@ -106,6 +107,7 @@ class CachedPeerData {
 }
 
 class FfiModel with ChangeNotifier {
+  void Function(String reply)? onRuangEvent;
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
   int? lastUserDisplay;
@@ -344,6 +346,10 @@ class FfiModel with ChangeNotifier {
         handlePeerInfo(evt, peerId, false);
       } else if (name == 'sync_peer_info') {
         handleSyncPeerInfo(evt, sessionId, peerId);
+      } else if (name == 'ruang_event') {
+        if (isIOS && this.sessionId == sessionId && evt['msg'] is String) {
+          onRuangEvent?.call(evt['msg'] as String);
+        }
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
       } else if (name == 'connection_ready') {
@@ -1743,13 +1749,18 @@ class FfiModel with ChangeNotifier {
     }
 
     final previousLayout = _pi.platformAdditions['ruang_layout'];
+    final previousCaps = _pi.platformAdditions['ruang_caps_v1'];
     if (updateData.isEmpty) {
+      _pi.platformAdditions.remove('ruang_caps_v1');
       _pi.platformAdditions.remove('ruang_layout');
       _pi.platformAdditions.remove(kPlatformAdditionsRustDeskVirtualDisplays);
       _pi.platformAdditions.remove(kPlatformAdditionsAmyuniVirtualDisplays);
     } else {
       try {
         final updateJson = json.decode(updateData) as Map<String, dynamic>;
+        if (!updateJson.containsKey('ruang_caps_v1')) {
+          _pi.platformAdditions.remove('ruang_caps_v1');
+        }
         if (!updateJson.containsKey('ruang_layout')) {
           _pi.platformAdditions.remove('ruang_layout');
         }
@@ -1771,7 +1782,8 @@ class FfiModel with ChangeNotifier {
 
     cachedPeerData.peerInfo['platform_additions'] =
         json.encode(_pi.platformAdditions);
-    if (isIOS && previousLayout != _pi.platformAdditions['ruang_layout']) {
+    if (isIOS && (previousLayout != _pi.platformAdditions['ruang_layout'] ||
+        previousCaps != _pi.platformAdditions['ruang_caps_v1'])) {
       notifyListeners();
     }
   }
@@ -1939,6 +1951,21 @@ class VirtualMouseMode with ChangeNotifier {
 class ImageModel with ChangeNotifier {
   ui.Image? _image;
 
+  RuangPresentation? _ruangTarget;
+  RuangPresentation? _ruangFrame;
+
+  RuangPresentation? get ruangTarget => _ruangTarget;
+  set ruangTarget(RuangPresentation? value) {
+    _ruangTarget = value;
+    _ruangFrame = null;
+  }
+
+  Widget ruangPaint(Widget child) {
+    final frame = _ruangFrame;
+    if (frame == null || frame != ruangTarget || _image == null) return child;
+    return frame.wrap(child);
+  }
+
   ui.Image? get image => _image;
 
   String id = '';
@@ -1998,8 +2025,14 @@ class ImageModel with ChangeNotifier {
   }
 
   decodeAndUpdate(int display, Uint8List rgba) async {
+    final target = ruangTarget;
+    if (target != null && target.display != display) return;
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
+    if (target != null &&
+        (rect == null || rect.width * rect.height * 4 != rgba.length)) {
+      return;
+    }
     final image = await img.decodeImageFromPixels(
       rgba,
       rect?.width.toInt() ?? 0,
@@ -2008,15 +2041,21 @@ class ImageModel with ChangeNotifier {
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
     );
-    if (parent.target?.id != pid) {
+    if (parent.target?.id != pid || target != ruangTarget) {
       image?.dispose();
       return;
     }
-    await update(image);
+    if (target == null) {
+      await update(image);
+    } else if (image != null) {
+      await update(image,
+          ruangFrame: target,
+          isCurrentSession: () => target == ruangTarget && parent.target?.id == pid);
+    }
   }
 
   Future<void> update(ui.Image? image,
-      {bool Function()? isCurrentSession}) async {
+      {bool Function()? isCurrentSession, RuangPresentation? ruangFrame}) async {
     if (_disposeIfStale(image, isCurrentSession)) return;
     if (_image == null && image != null) {
       if (isDesktop || isWebDesktop) {
@@ -2031,6 +2070,7 @@ class ImageModel with ChangeNotifier {
     if (_disposeIfStale(image, isCurrentSession)) return;
     _image?.dispose();
     _image = image;
+    _ruangFrame = ruangFrame;
     if (image != null) notifyListeners();
   }
 
@@ -2257,6 +2297,22 @@ class EdgeScrollFallbackState {
   }
 }
 
+/// Reveal only the occluded edge of a text line without changing zoom.
+Offset ruangRevealOffset(
+    Size area, Rect monitor, Rect line, double scale, Offset offset) {
+  double axis(double start, double end, double length, double extent, double pos) {
+    final pad = min(12.0, length / 4);
+    final low = start * scale + pos, high = end * scale + pos;
+    final shift = high > length - pad ? length - pad - high
+        : low < pad ? pad - low : 0.0;
+    return (pos + shift).clamp(min(length - extent * scale, 0.0),
+        max(length - extent * scale, 0.0)).toDouble();
+  }
+  final local = line.shift(-monitor.topLeft);
+  return Offset(axis(local.left, local.right, area.width, monitor.width, offset.dx),
+      axis(local.top, local.bottom, area.height, monitor.height, offset.dy));
+}
+
 class CanvasModel with ChangeNotifier {
   // image offset of canvas
   double _x = 0;
@@ -2304,6 +2360,37 @@ class CanvasModel with ChangeNotifier {
   Size? mobileCanvasSize;
   bool get tabletFullscreen => _tabletViewport?.fullscreen ?? false;
   bool _workspaceAnchored = false;
+  RuangView? _ruangView;
+
+  RuangCanvas? get ruangCanvas {
+    final rect = parent.target?.ffiModel.rect;
+    if (rect == null) return null;
+    final canvas = RuangCanvas(getSize(), rect.size);
+    return canvas.valid ? canvas : null;
+  }
+
+  void applyRuangView(RuangView view, {bool notify = true}) {
+    final canvas = ruangCanvas;
+    if (canvas == null) return;
+    final result = canvas.restore(view);
+    _size = canvas.area;
+    _scale = result.scale;
+    _x = result.offset.dx;
+    _y = result.offset.dy;
+    _workspaceAnchored = false;
+    isMobileCanvasChanged = true;
+    _ruangView = canvas.save(_scale, result.offset);
+    if (notify) notifyListeners();
+  }
+
+  void clearRuangView() {
+    ruangCaret = null;
+    _ruangView = null;
+    _timerMobileFocusCanvasCursor?.cancel();
+    _timerMobileRestoreCanvasOffset?.cancel();
+    _offsetBeforeMobileSoftKeyboard = null;
+    _scaleBeforeMobileSoftKeyboard = null;
+  }
 
   final ScrollController _horizontal = ScrollController();
   final ScrollController _vertical = ScrollController();
@@ -2419,6 +2506,10 @@ class CanvasModel with ChangeNotifier {
   updateSize() => _size = getSize();
 
   void setTabletViewport(TabletViewport? value) {
+    if (value == null || value.inches != _tabletViewport?.inches ||
+        value.portrait != _tabletViewport?.portrait) {
+      _ruangView = null;
+    }
     if (tabletFullscreen != (value?.fullscreen ?? false) ||
         (tabletFullscreen && value?.size != _tabletViewport?.size)) {
       // A delayed keyboard restore must not reapply the other dock geometry.
@@ -2441,6 +2532,11 @@ class CanvasModel with ChangeNotifier {
     if (tablet == null) return false;
     final rect = parent.target?.ffiModel.rect;
     if (rect == null || rect.isEmpty || getSize() != tablet.size) return false;
+    final manual = _ruangView;
+    if (manual != null) {
+      applyRuangView(manual, notify: notify);
+      return true;
+    }
     final view = tablet.transform(rect.size);
     _workspaceAnchored = view.anchored;
     _size = tablet.size;
@@ -2793,6 +2889,7 @@ class CanvasModel with ChangeNotifier {
 
   panX(double dx) {
     _x += dx;
+    _boundRuangPan();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
@@ -2811,10 +2908,21 @@ class CanvasModel with ChangeNotifier {
 
   panY(double dy) {
     _y += dy;
+    _boundRuangPan();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
     notifyListeners();
+  }
+
+  void _boundRuangPan() {
+    if (_ruangView == null) return;
+    final canvas = ruangCanvas;
+    if (canvas == null) return;
+    final pos = canvas.settle(_scale, Offset(_x, _y));
+    _x = pos.dx;
+    _y = pos.dy;
+    _ruangView = canvas.save(_scale, pos);
   }
 
   // mobile only
@@ -2833,6 +2941,7 @@ class CanvasModel with ChangeNotifier {
     // (focalPoint.dy - _y_1 - adjust) / s1 + displayOriginY = (focalPoint.dy - _y_2 - adjust) / s2 + displayOriginY
     // _y_2 = focalPoint.dy - adjust - (focalPoint.dy - _y_1 - adjust) / s1 * s2
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
+    _boundRuangPan();
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
@@ -2841,6 +2950,7 @@ class CanvasModel with ChangeNotifier {
 
   // For reset canvas to the last view style
   reset() {
+    _ruangView = null;
     if (_fitTabletViewport()) return;
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
@@ -2853,6 +2963,8 @@ class CanvasModel with ChangeNotifier {
   }
 
   clear() {
+    _ruangView = null;
+    ruangCaret = null;
     _tabletViewport = null;
     mobileCanvasSize = null;
     _workspaceAnchored = false;
@@ -2883,10 +2995,28 @@ class CanvasModel with ChangeNotifier {
     setScrollPercent(percentX, percentY);
   }
 
+  Rect? ruangCaret;
+
+  bool revealRuangCaret() {
+    final field = ruangCaret;
+    final screen = parent.target?.ffiModel.rect;
+    if (field == null || screen == null || !screen.contains(field.center)) {
+      return false;
+    }
+    updateSize();
+    if (_size.isEmpty || _scale <= 0) return false;
+    final moved = ruangRevealOffset(_size, screen, field, _scale, Offset(_x, _y));
+    _x = moved.dx;
+    _y = moved.dy;
+    notifyListeners();
+    return true;
+  }
+
   void mobileFocusCanvasCursor() {
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileFocusCanvasCursor =
         Timer(Duration(milliseconds: 100), () async {
+      if (ruangCaret != null && revealRuangCaret()) return;
       updateSize();
       _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
       notifyListeners();
@@ -2902,6 +3032,11 @@ class CanvasModel with ChangeNotifier {
   void restoreMobileOffsetAfterSoftKeyboard() {
     _timerMobileRestoreCanvasOffset?.cancel();
     _timerMobileFocusCanvasCursor?.cancel();
+    if (ruangCaret != null && isMobileCanvasChanged) {
+      _offsetBeforeMobileSoftKeyboard = null;
+      _scaleBeforeMobileSoftKeyboard = null;
+      return;
+    }
     final targetOffset = _offsetBeforeMobileSoftKeyboard;
     final targetScale = _scaleBeforeMobileSoftKeyboard;
     if (targetOffset == null || targetScale == null) {

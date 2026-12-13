@@ -1,0 +1,120 @@
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
+
+void main() {
+  late RuangLink link;
+  late RuangTyping typing;
+  late bool allowed, hardware;
+  late int caps;
+  late List<RuangReply> sent;
+  late List<String> effects;
+  setUp(() {
+    sent = [];
+    effects = [];
+    allowed = true;
+    hardware = false;
+    caps = 67;
+    link = RuangLink(
+      allowed: () => allowed,
+      capabilities: () => caps,
+      send: (m) async {
+        sent.add(jsonDecode(m)['v']);
+      },
+    );
+    typing = RuangTyping(
+      link,
+      ready: () => allowed,
+      hardware: () async => hardware,
+      onFocus: (f, physical) => effects.add(physical ? 'physical' : f.state),
+    );
+  });
+  tearDown(() => link.dispose());
+  void answer(int i, {String field = 'A', String state = 'editable'}) =>
+      link.accept(
+        jsonEncode({
+          'id': sent[i]['id'],
+          'op': 'focus',
+          'ok': true,
+          'state': state,
+          'field': field,
+          'token': 'W',
+        }),
+      );
+  test(
+    'B1 76 never receives a new request and stale messages are dropped',
+    () async {
+      caps = 0;
+      await typing.click();
+      expect(sent, isEmpty);
+      caps = 1;
+      final f = typing.click();
+      link.invalidate();
+      answer(0);
+      await f;
+      expect(effects, isEmpty);
+    },
+  );
+  test(
+    'B2 only the latest click wins, no keyboard after dismiss or revoked permission',
+    () async {
+      final a = typing.click(), b = typing.click();
+      answer(1, state: 'readonly');
+      answer(0);
+      await Future.wait([a, b]);
+      expect(effects, ['readonly']);
+      final c = typing.click();
+      typing.dismiss();
+      answer(2);
+      await c;
+      expect(effects, ['readonly']);
+      final d = typing.click();
+      answer(3);
+      allowed = false;
+      await d;
+      expect(effects, ['readonly']);
+    },
+  );
+  test(
+    'B2 external keyboard and protected field do not trigger typing',
+    () async {
+      hardware = true;
+      final a = typing.click();
+      answer(0);
+      await a;
+      expect(effects, ['physical']);
+      hardware = false;
+      final b = typing.click();
+      answer(1, state: 'protected');
+      await b;
+      expect(typing.bookmark, isNull);
+      expect(typing.current!.verified, false);
+    },
+  );
+  test(
+    'B4 D1 target revalidation rejects changed field and ignores duplicate',
+    () async {
+      final a = typing.click();
+      answer(0);
+      await a;
+      final b = typing.stillFocused(typing.bookmark);
+      answer(1, field: 'B');
+      answer(1);
+      expect(await b, false);
+      final c = typing.stillFocused(typing.current);
+      answer(2);
+      expect(await c, true);
+    },
+  );
+  testWidgets('B1 malformed and late answers cannot resurrect a request', (
+    t,
+  ) async {
+    final f = typing.click();
+    link.accept('garbage');
+    link.accept('{"id":[]}');
+    await t.pump(const Duration(milliseconds: 710));
+    answer(0);
+    await f;
+    expect(effects, isEmpty);
+  });
+}

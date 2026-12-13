@@ -1,0 +1,194 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_hbb/mobile/pages/remote_page.dart' show ruangDisplayFor;
+import 'package:flutter_hbb/mobile/widgets/ruang_edge.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
+import 'package:flutter_hbb/models/model.dart' show ruangRevealOffset;
+
+void main() {
+  test('A2 defaults, stable order and six unique favorites', () {
+    expect(RuangChord.parse('').map((e) => e.title), [
+      'Esc',
+      'Tab',
+      'Shift ↵',
+      'Ctrl V',
+      'Ctrl Z',
+      'Alt Tab',
+    ]);
+    expect(RuangChord.parse('save,save,palette,bogus,file'), [
+      RuangChord.save,
+      RuangChord.palette,
+      RuangChord.file,
+    ]);
+    expect(
+      RuangChord.parse(RuangChord.values.map((e) => e.name).join(',')).length,
+      6,
+    );
+    expect(RuangChord.newline.shift, isTrue);
+    expect(RuangChord.switchApp.alt, isTrue);
+  });
+  testWidgets(
+    'A1 A2 handle and shortcuts never click or resize the remote surface',
+    (t) async {
+      final events = <Object>[];
+      final remote = GlobalKey();
+      final handle = find.byIcon(Icons.chevron_left);
+      for (final size in [
+        const Size(1210, 834),
+        const Size(834, 1210),
+        const Size(380, 182),
+      ]) {
+        await t.binding.setSurfaceSize(size);
+        addTearDown(() => t.binding.setSurfaceSize(null));
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  GestureDetector(
+                    key: remote,
+                    onTap: () => events.add('pc'),
+                    behavior: HitTestBehavior.opaque,
+                  ),
+                  RuangEdge(
+                    key: ValueKey(size),
+                    onAction: events.add,
+                    onChord: events.add,
+                    canType: true,
+                    keyboard: false,
+                    favorites: RuangChord.parse(''),
+                    hasApps: true,
+                    canReturn: true,
+                    pair: true,
+                    onPosition: events.add,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 10; i++) {
+          await t.tap(handle);
+          await t.pump();
+          expect(t.getSize(find.byKey(remote)), size);
+          await t.tap(find.byIcon(Icons.close_rounded));
+          await t.pump();
+        }
+        expect(events, isEmpty);
+        await t.longPress(handle);
+        await t.pump();
+        expect(events.removeLast(), RuangAction.keyboard);
+        await t.tap(handle);
+        await t.pump();
+        if (size.width > 800) {
+          await t.tap(find.byIcon(Icons.push_pin_outlined));
+          await t.pump();
+          await t.tap(find.text('Esc'));
+          await t.pump();
+          expect(events.removeLast(), RuangChord.esc);
+          expect(find.text('Esc'), findsOneWidget);
+        }
+        await t.tap(find.byIcon(Icons.more_horiz_rounded));
+        await t.pump();
+        expect(find.byIcon(Icons.logout_rounded), findsOneWidget);
+        await t.tap(find.byIcon(Icons.close_rounded));
+        await t.pump();
+        await t.drag(handle, Offset(-size.width * .75, -32));
+        await t.pump();
+        expect(events.removeLast().toString(), startsWith('L,'));
+        await t.tapAt(size.center(Offset.zero));
+        await t.pump();
+        expect(events.removeLast(), 'pc');
+        expect(t.takeException(), isNull);
+      }
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets('A1 read-only can still exit with no keyboard shortcut', (
+    t,
+  ) async {
+    final events = <Object>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RuangEdge(
+            onAction: events.add,
+            onChord: events.add,
+            canType: false,
+            keyboard: false,
+            favorites: RuangChord.parse(''),
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.byIcon(Icons.chevron_left));
+    await t.pump();
+    await t.tap(find.text('Esc'));
+    await t.pump();
+    expect(events, isEmpty);
+    await t.tap(find.byIcon(Icons.more_horiz_rounded));
+    await t.pump();
+    await t.tap(find.byIcon(Icons.logout_rounded));
+    await t.pump();
+    expect(events, [RuangAction.disconnect]);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  test(
+    'B3 the active line is visible without changing an already visible offset',
+    () {
+      const monitor = Rect.fromLTWH(-1440, -1121, 1440, 2560);
+      const area = Size(700, 430);
+      const offset = Offset(-120, -200);
+      const visible = Rect.fromLTWH(-1200, -820, 2, 20);
+      expect(ruangRevealOffset(area, monitor, visible, 1, offset), offset);
+      const hidden = Rect.fromLTWH(-1200, -121, 2, 20);
+      final pos = ruangRevealOffset(area, monitor, hidden, 1, offset);
+      expect(pos, const Offset(-120, -602));
+      expect(ruangRevealOffset(area, monitor, hidden, 1, pos), pos);
+    },
+  );
+  test('C3 use the largest overlap, skip the holes in a staggered desktop', () {
+    const screens = [
+      Rect.fromLTWH(0, 0, 2560, 1440),
+      Rect.fromLTWH(-1440, -1121, 1440, 2560),
+    ];
+    expect(
+      ruangDisplayFor(const Rect.fromLTWH(100, -500, 400, 200), screens),
+      isNull,
+    );
+    expect(ruangDisplayFor(const Rect.fromLTWH(-700, 0, 800, 450), screens), 1);
+    expect(ruangDisplayFor(const Rect.fromLTWH(-10, 0, 800, 450), screens), 0);
+  });
+  test(
+    'D1 insertion stays opt-in, bounded and never retries after disconnect',
+    () async {
+      final sent = <String>[];
+      var caps = 67;
+      final link = RuangLink(
+        allowed: () => true,
+        capabilities: () => caps,
+        send: (m) async {
+          sent.add(m);
+        },
+      );
+      addTearDown(link.dispose);
+      expect(await link.request('insert', {'text': 'a'}), isNull);
+      caps = 75;
+      expect(await link.request('insert', {'text': 'é' * 35000}), isNull);
+      expect(sent, isEmpty);
+      final pending = link.request('insert', {
+        'text': 'é' * 1000,
+        'field': 'F',
+        'token': 'W',
+      });
+      final v = jsonDecode(sent.single)['v'];
+      link.invalidate();
+      link.accept(jsonEncode({'id': v['id'], 'op': 'insert', 'ok': true}));
+      expect(await pending, isNull);
+      expect(sent, hasLength(1));
+    },
+  );
+}

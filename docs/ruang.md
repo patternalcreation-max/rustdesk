@@ -4,6 +4,29 @@ Ruang adalah modifikasi RustDesk untuk bekerja dengan satu atau dua jendela Wind
 
 **Seluruh monitor masih dikirim lewat sesi RustDesk.** Jendela lain, notifikasi, dan layar PC bisa terlihat. Menutup atau menyembunyikan panel tidak memutus koneksi. Setiap orang yang diberi kontrol sesi tetap bisa berinteraksi dengan desktop. Pilih hanya perangkat milikmu, gunakan autentikasi RustDesk, dan tutup konten sensitif sebelum menghubungkan perangkat.
 
+## Build 77 di iPad dan Windows
+
+Gunakan **Ruang 77 pada kedua perangkat** untuk keyboard otomatis, kartu aplikasi, sisip teks terverifikasi dan pengaturan jendela dari iPad. ZIP Windows berisi aplikasi portabel. Ekstrak dulu, lalu jalankan dari PC saat ada akses lokal. Pastikan sesi baru benar-benar ditangani proses 77. Layanan RustDesk lama yang masih menerima sesi tidak memperoleh fitur ini hanya dengan menyalin ZIP. Jangan hentikan satu-satunya koneksi jarak jauh untuk berpindah versi. IPA arm64 perlu ditandatangani sebelum dipasang.
+
+1. Masuk ke PC, gunakan mode Mouse. Ketuk pegangan tepi untuk pintasan, tahan untuk keyboard manual, seret untuk memindahkannya. Ikon pin menjaga pintasan terbuka. Menu tiga titik memberi akses ke alat lain, toolbar lama dan pilihan enam favorit.
+2. Ketuk satu kali di input. Setelah klik kiri selesai Windows memeriksa elemen aktif dengan UI Automation. Kolom yang terverifikasi dapat memunculkan keyboard iPad tanpa membuka toolbar. Keyboard fisik, klik ganda, kontrol sandi, terminal dan editor khusus bisa memerlukan cara manual. Posisi kolom atau kursor dipakai agar area ketik tetap terlihat. Kembali ke input meminta Windows mengaktifkan jendela sebelumnya dan mengecek ulang fokus. Ketuk ulang bila penanda sudah usang.
+3. Ketuk dua jari untuk klik kanan. Geser dua jari untuk gulir, cubit untuk zoom. Momentum gulir dan perlambatan kursor dapat dinyalakan terpisah. Cubit melewati batas Pas, lepas untuk peta, cubit lagi untuk daftar jendela. Ketuk monitor untuk pindah. Intip memakai cuplikan sesi terakhir bila tersedia. Layar kedua belum menerima video simultan. Pilihan jeda cuplikan saat lambat membatasi pekerjaan iPad dan mempertahankan pengaturan kualitas video RustDesk.
+4. Untuk menata satu atau dua jendela, aktifkan **Izinkan tata letak dari iPad** di panel Ruang Windows. Pulihkan tata letak lokal yang sudah aktif lebih dulu. Pada iPad pilih **Atur jendela** dan aplikasi di monitor yang sama. Geser pembagi, pilih tampil berdua atau perbesar salah satu. Ikuti rotasi bersifat opsional. Pulihkan sebelum mengganti kelompok. Satu kelompok aktif di PC, identitas jendela sementara, tanpa pemasangan driver.
+5. Buka draf atau tempel dari iPad, periksa pratinjau lalu pilih Sisipkan. Host 77 memeriksa ulang kolom sebelum menyisipkan teks satu baris. Pada host lama periksa tujuan secara manual. Untuk beberapa baris, salin dan gunakan alur tempel manual. Tidak ada Enter otomatis. Jika koneksi terputus, sebagian teks bisa sudah masuk. Periksa sebelum mengirim lagi. Berkas dan potongan gambar dikirim atas tindakan pengguna dengan izin transfer tersendiri. Lampirkan sendiri hasilnya di aplikasi PC. Draf sementara hilang saat sesi diakhiri.
+
+### Perubahan jalur lama dan pemeriksaan regresi
+
+| Jalur | Alasan perubahan dan pemeriksaan |
+| --- | --- |
+| `Cargo.toml`, `libs/base/protos/message.proto`, `src/client/io_loop.rs`, `src/flutter.rs`, `src/ui_session_interface.rs` | Mengirim pesan Ruang opsional ke sesi kontrol terautentikasi tanpa mengubah ABI bridge. Periksa host lama, sesi berkas, pesan salah tujuan dan putus sambung. |
+| `src/server/connection.rs`, `src/server/input_service.rs`, `src/platform/windows/ruang*.rs` | Menempatkan pemeriksaan fokus setelah klik, menerapkan izin hidup dan memulihkan jendela milik sesi. Uji pencabutan izin, perpindahan fokus, batas waktu, aplikasi ditutup dan kegagalan pemulihan. |
+| `flutter/lib/desktop/widgets/ruang_workspace.dart`, `flutter/ios/Runner/AppDelegate.swift` | Persetujuan lokal penataan serta deteksi keyboard dan berbagi PNG. Uji DLL lama, keyboard eksternal, pembatalan berbagi dan penolakan izin. |
+| `flutter/lib/common/widgets/remote_input.dart`, `flutter/lib/mobile/pages/remote_page.dart`, `flutter/lib/mobile/widgets/ruang_trackpad.dart` | Menghubungkan gestur dan tombol ke sesi, memblokir input saat memilih layar. Uji klik tunggal dan ganda, perangkat lain, gestur batal, mode lihat saja dan toolbar klasik. |
+| `flutter/lib/models/model.dart`, `flutter/lib/models/tablet_viewport.dart` | Menandai gambar tujuan yang sudah digambar, menahan batas dan menggeser area input seperlunya. Uji dua layar berukuran sama, asal negatif, rotasi, pergantian cepat dan pemulihan koneksi. |
+| `.github/workflows/ruang-ios.yml` | Menambahkan uji kontrol, material, navigasi, pengetikan, kualitas dan izin Windows sebelum mengemas IPA. |
+
+Rincian pengujian fisik ada di [rencana Ruang 2](superpowers/plans/2026-12-13-ruang-2.md). Peta, status koneksi dan verifikasi bidang perlu diuji dengan PC dan iPad asli. Belum ada mode dua video live, layar virtual yang dikelola per sesi atau pendeteksian target kecil otomatis.
+
 ## Mulai cepat dengan build 76
 
 Untuk gestur dan layar penuh, cukup perbarui **Ruang di iPad**. Sambungkan ke Windows seperti biasa. Gunakan mode **Mouse** agar satu jari menggerakkan kursor.

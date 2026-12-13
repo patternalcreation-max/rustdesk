@@ -33,6 +33,14 @@ import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../../models/tablet_viewport.dart' show RuangView;
+import '../widgets/ruang_link.dart';
+import '../widgets/ruang_edge.dart';
+import '../widgets/ruang_materials.dart';
+import '../widgets/ruang_navigation.dart';
+import '../widgets/ruang_quality.dart';
+
+part 'ruang_session.dart';
 
 final initText = '1' * 1024;
 
@@ -150,9 +158,30 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   );
 
   final _sync = RuangSync();
+  bool _room = false, _localBusy = false, _permitted = false;
+  bool _autoKeyboard = true, _follow = true, _rotatePair = false;
+  String _edgePosition = '';
+  List<RuangChord> _favorites = [];
+  late final RuangLink _link;
+  late final RuangNavigation _nav;
+  late final RuangTyping _typing;
+  late final RuangMaterials _materials;
+  late final RuangQuality _quality;
+  Worker? _roomWorker;
+  Timer? _rotation;
+  Orientation? _tabletOrientation;
+  final _pairs = <int, _RuangPair>{};
+  ({RuangView view, Rect screen, int index})? _bookmark;
+  void Function(int)? _afterPresentation;
+  Object? _roomDisplays;
+
+  void _roomUpdate([VoidCallback? action]) {
+    if (mounted) setState(action ?? () {});
+  }
 
   void _syncRuang() {
     if (!mounted || gFFI.closed || gFFI.id != widget.id) return;
+    if (_room) _checkRoom();
     _sync.update(_adaptive, gFFI.ffiModel.pi.platformAdditions['ruang_layout']);
   }
 
@@ -234,7 +263,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // side effect of registering callbacks (inside toolbarControls) is
       // what we want here.
       if (mounted) {
-        if (isIOS && peerId == widget.id) _syncRuang();
+        if (isIOS && peerId == widget.id) {
+          if (gFFI.ffiModel.isPeerWindows && !_room) _startRoom();
+          _syncRuang();
+        }
         toolbarControls(context, widget.id, gFFI);
         // Mobile has no DesktopTabController, so tab-switch shortcuts will
         // log a no-handler debug line if a user binds one.
@@ -264,6 +296,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    if (_room) _endRoom();
     _showBar.dispose();
     if (isIOS) gFFI.ffiModel.removeListener(_syncRuang);
     if (isIOS) _glide.dispose();
@@ -311,6 +344,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (isIOS && state != AppLifecycleState.resumed) _glide.stop();
+    if (_room) _roomLifecycle(state);
     if (isMobile) _adaptive.pause(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
@@ -371,6 +405,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       );
 
   void onSoftKeyboardChanged(bool visible) {
+    if (!mounted || (_room && _localBusy)) return;
+    if (_room && !visible && _showEdit) _typing.dismiss();
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -509,7 +545,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
-    if (!inputModel.keyboardInputAllowed) {
+    if (!inputModel.keyboardInputAllowed || _roomBlocked || (_room && !_allowed)) {
       return;
     }
     if (isIOS) {
@@ -562,11 +598,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     setState(() => _showEdit = false);
     _timer?.cancel();
     _timer = Timer(kMobileDelaySoftKeyboard, () {
+      if (!mounted || _roomBlocked || (_room && !_allowed)) return;
       // show now, and sleep a while to requestFocus to
       // make sure edit ready, so that keyboard won't show/hide/show/hide happen
       setState(() => _showEdit = true);
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
+        if (!mounted || _roomBlocked || (_room && !_allowed)) return;
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
         if (isIOS && gFFI.dialogManager.existing(_RuangOverlay.tag)) return;
@@ -616,7 +654,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
     return WillPopScope(
       onWillPop: () async {
-        clientClose(sessionId, gFFI);
+        _disconnect();
         return false;
       },
       child: _withGlide(Scaffold(
@@ -624,7 +662,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           floatingActionButtonLocation: keyboardIsVisible
               ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
               : null,
-          floatingActionButton: !showActionButton
+          floatingActionButton: !showActionButton || (_room && hidden)
               ? null
               : hidden && !keyboardIsVisible
                   ? IconButton(
@@ -689,7 +727,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : Offstage(),
                 ],
               )),
-          body: Obx(
+          body: _withRoom(Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [
                 OverlayEntry(builder: (context) {
@@ -705,7 +743,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                 })
               ],
             )),
-          ))),
+          )))),
     );
   }
 
@@ -729,6 +767,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? Orientation.landscape
             : Orientation.portrait;
         if (windows && !keyboard && area.isFinite && !area.isEmpty) {
+          if (_room) _onTabletOrientation(orientation);
           final canvas = gFFI.canvasModel;
           if (area != canvas.mobileCanvasSize) {
             canvas.mobileCanvasSize = area;
@@ -765,6 +804,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               inputModel.isPhysicalMouse.value
                   ? getBodyForMobile()
                   : RawTouchGestureDetectorRegion(
+                      ruangNavigation: _room && windows ? _nav : null,
+                      onPrimaryClick: _room && windows ? _primary : null,
                       child: getBodyForMobile(),
                       ffi: gFFI,
                       trackpadAllowed: windows ? _trackpadAllowed : null,
@@ -779,7 +820,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _withGlide(Widget child) => isIOS ? _glide.listen(child) : child;
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(event,
+  bool _handleLocalKeyEvent(KeyEvent event) => !_roomBlocked && handleMobileLocalKeyEvent(event,
       remoteFocused: _physicalFocusNode.hasPrimaryFocus, inputModel: inputModel);
 
   Widget getRawPointerAndKeyBody(Widget child) {
@@ -824,7 +865,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         command: false,
       ),
       onCoding: () => setState(() => _showRuangKeys = !_showRuangKeys),
-      onClose: () => clientClose(sessionId, gFFI),
+      onClose: _disconnect,
       onChat: () => onPressedTextChat(widget.id),
       onMore: () {
         setState(() => _showEdit = false);
@@ -840,7 +881,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           : () {
               setState(() => _showEdit = false);
               showOptions(context, widget.id, gFFI.dialogManager,
-                  adaptive: _adaptive);
+                  adaptive: _adaptive, onSwitch: _room ? _nav.switchTo : null);
             },
       onFit: !display || _activeMonitor() == null
           ? null
@@ -1569,10 +1610,10 @@ class ImagePaint extends StatelessWidget {
       }
     }
     final adjust = c.getAdjustY();
-    return CustomPaint(
+    return m.ruangPaint(CustomPaint(
       painter: ImagePainter(
           image: m.image, x: c.x / s, y: (c.y + adjust) / s, scale: s),
-    );
+    ));
   }
 }
 
@@ -1670,7 +1711,7 @@ void _showRuangOptions(
 
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager,
-    {AdaptiveDisplay? adaptive}) async {
+    {AdaptiveDisplay? adaptive, ValueChanged<int>? onSwitch}) async {
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -1697,7 +1738,11 @@ void showOptions(
           onTap: () {
             if (i == cur) return;
             adaptive?.stop();
-            openMonitorInTheSameTab(i, gFFI, pi);
+            if (onSwitch != null) {
+              onSwitch(i);
+            } else {
+              openMonitorInTheSameTab(i, gFFI, pi);
+            }
             gFFI.dialogManager.dismissAll();
           },
           child: Ink(

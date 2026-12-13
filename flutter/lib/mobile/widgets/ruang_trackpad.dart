@@ -12,6 +12,10 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
   late void Function(Offset local, Offset global) rightClick;
   late void Function(int direction) scroll;
   late void Function(double factor, Offset center, Offset delta) transform;
+  void Function(bool pinch)? onTransformStart;
+  void Function(bool cancelled)? onTransformEnd;
+  void Function(double pointsPerSecond)? onWheelEnd;
+  void Function()? onTouch;
 
   static const _step = 40.0; // logical points per Windows wheel detent
   final _points = <int, Offset>{};
@@ -22,6 +26,9 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
   late Offset _firstGlobal, _center;
   double _span = 0, _remainder = 0;
   bool _tap = false, _ending = false;
+  bool _cancelled = false;
+  VelocityTracker? _wheelSpeed;
+  Duration _lastWheel = Duration.zero;
   _Motion _motion = _Motion.waiting;
 
   @override
@@ -33,14 +40,17 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void addAllowedPointer(PointerDownEvent event) {
+    onTouch?.call();
     if (!allowed(event.localPosition)) {
-      _ending = true;
+      _cancelled = _ending = true;
       _tap = false;
       return;
     }
     super.addAllowedPointer(event);
     if (_points.isEmpty) {
-      _ending = false;
+      _cancelled = _ending = false;
+      _motion = _Motion.waiting;
+      _wheelSpeed = null;
       _tap = true;
       _down = event.timeStamp;
       _firstGlobal = event.position;
@@ -49,7 +59,11 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
     if (_points.length == 1) return;
 
     _tap = _tap && _points.length == 2 && !_ending;
-    if (_points.length > 3) _ending = true;
+    if (_points.length > 3 || _motion != _Motion.waiting || _ending) {
+      _cancelled = _ending = true;
+      resolve(GestureDisposition.accepted);
+      return;
+    }
     _motion = _points.length == 3 ? _Motion.wheel : _Motion.waiting;
     _movement = null;
     _center = _mid;
@@ -71,7 +85,10 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
     }
     if (event is PointerUpEvent || event is PointerCancelEvent) {
       _ending = true;
-      if (event is PointerCancelEvent) _tap = false;
+      if (event is PointerCancelEvent || !allowed(event.localPosition)) {
+        _tap = false;
+        _cancelled = true;
+      }
       if (_tap &&
           _origins.length == 2 &&
           _points.length == 1 &&
@@ -79,13 +96,21 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
           _origins.values.every(allowed)) {
         rightClick(_origins.values.first, _firstGlobal);
       }
+      if (_points.length == 1) {
+        if (_motion == _Motion.zoom || _motion == _Motion.pan) {
+          onTransformEnd?.call(_cancelled);
+        } else if (!_cancelled && _wheelSpeed != null &&
+            event.timeStamp - _lastWheel <= const Duration(milliseconds: 50)) {
+          onWheelEnd?.call(_wheelSpeed!.getVelocity().pixelsPerSecond.dy);
+        }
+      }
       _remove(id);
       return;
     }
     if (event is! PointerMoveEvent || _ending || _points.length < 2) return;
     if (!allowed(event.localPosition)) {
       _tap = false;
-      _ending = true;
+      _cancelled = _ending = true;
       return;
     }
     _movement ??= event.timeStamp;
@@ -111,8 +136,14 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
         return;
       }
       _tap = false;
+      if (_motion != _Motion.wheel) onTransformStart?.call(_motion == _Motion.zoom);
     }
     if (_motion == _Motion.wheel) {
+      if (onWheelEnd != null) {
+        _lastWheel = event.timeStamp;
+        _wheelSpeed ??= VelocityTracker.withKind(event.kind);
+        _wheelSpeed!.addPosition(_lastWheel, center);
+      }
       if (_remainder * delta.dy < 0) _remainder = 0;
       _remainder += delta.dy.clamp(-2 * _step, 2 * _step);
       while (_remainder.abs() >= _step) {
@@ -135,7 +166,7 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
   @override
   void rejectGesture(int pointer) {
     _tap = false;
-    _ending = true;
+    _cancelled = _ending = true;
     _remove(pointer);
   }
 

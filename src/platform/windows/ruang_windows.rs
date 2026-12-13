@@ -1,0 +1,481 @@
+//! Remote selection deliberately bypasses the local title-bearing picker.
+use super::{
+    super::{Workspace, DESKTOP},
+    identity, physical, selectable, Bounds, EnumWindows, GetForegroundWindow, GetMonitorInfoW,
+    GetWindowRect, Identity, Monitor, MonitorFromWindow, Rect, Session, SetForegroundWindow,
+    Window,
+};
+use crate::platform::windows::{get_process_executable_path, is_elevated};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    mem, thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+use windows::Win32::{
+    Foundation::{CloseHandle, FILETIME},
+    System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+};
+
+const MAX_CARDS: usize = 48;
+const TOKEN_TTL: Duration = Duration::from_secs(60);
+
+fn application(pid: u32) -> &'static str {
+    let path = get_process_executable_path(pid).ok();
+    let base = path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str());
+    match base.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "gemini" => "Gemini",
+        "chatgpt" => "ChatGPT",
+        "chrome" => "Chrome",
+        "msedge" => "Edge",
+        "firefox" => "Firefox",
+        "brave" => "Brave",
+        "code" => "VS Code",
+        "cursor" => "Cursor",
+        "windowsterminal" | "conhost" | "openconsole" | "wezterm-gui" | "alacritty" | "mintty" => {
+            "Terminal"
+        }
+        "notepad" => "Notepad",
+        "explorer" => "Explorer",
+        "winword" => "Word",
+        "excel" => "Excel",
+        "powerpnt" => "PowerPoint",
+        _ => "App",
+    }
+}
+
+fn created(pid: u32) -> Option<u64> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut start = FILETIME::default();
+        let result = GetProcessTimes(
+            handle,
+            &mut start,
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+            &mut FILETIME::default(),
+        );
+        CloseHandle(handle).ok()?;
+        result.ok()?;
+        Some((start.dwHighDateTime as u64) << 32 | start.dwLowDateTime as u64)
+    }
+}
+
+fn bounds(hwnd: isize) -> Option<Rect> {
+    let mut r = Bounds::default();
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+        return None;
+    }
+    r.rect().ok()
+}
+
+fn area(rect: Rect) -> Value {
+    json!({"x":rect.x, "y":rect.y, "w":rect.w, "h":rect.h})
+}
+
+#[derive(PartialEq, Eq)]
+struct Pin {
+    hwnd: isize,
+    id: Identity,
+    created: u64,
+    monitor: isize,
+    screen: Rect,
+}
+
+impl Pin {
+    fn inspect(hwnd: isize) -> Option<Self> {
+        if !selectable(hwnd) {
+            return None;
+        }
+        let id = identity(hwnd)?;
+        if matches!(
+            id.class.as_str(),
+            "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "WorkerW"
+                | "Progman"
+                | "Windows.UI.Core.CoreWindow"
+                | "#32769"
+        ) || is_elevated(Some(id.pid)).unwrap_or(true)
+        {
+            return None;
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, 0) };
+        let mut info = Monitor {
+            size: mem::size_of::<Monitor>() as u32,
+            ..Default::default()
+        };
+        if monitor == 0 || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return None;
+        }
+        Some(Self {
+            hwnd,
+            created: created(id.pid)?,
+            id,
+            monitor,
+            screen: info.screen.rect().ok()?,
+        })
+    }
+
+    fn current(&self) -> bool {
+        Pin::inspect(self.hwnd).as_ref() == Some(self)
+    }
+
+    fn same_display(pins: &[Pin]) -> bool {
+        match pins {
+            [_] => true,
+            [a, b] => a.hwnd != b.hwnd && a.monitor == b.monitor && a.screen == b.screen,
+            _ => false,
+        }
+    }
+}
+
+struct Card {
+    pin: Pin,
+    token: String,
+    issued: Instant,
+}
+
+impl Card {
+    fn fresh(&self) -> bool {
+        self.issued.elapsed() < TOKEN_TTL
+    }
+}
+
+pub(crate) struct Shelf {
+    owner: Uuid,
+    cards: Vec<Card>,
+}
+
+impl Shelf {
+    pub(crate) fn new() -> Self {
+        Self {
+            owner: Uuid::new_v4(),
+            cards: Vec::new(),
+        }
+    }
+
+    fn remember(&mut self, pin: Pin) -> String {
+        self.cards.retain(Card::fresh);
+        if let Some(index) = self.cards.iter().position(|c| c.pin == pin) {
+            // Keep earlier entries in this reply valid even when the list is full.
+            let card = self.cards.remove(index);
+            let token = card.token.clone();
+            self.cards.push(card);
+            return token;
+        }
+        if self.cards.len() >= MAX_CARDS {
+            self.cards.remove(0);
+        }
+        let token = Uuid::new_v4().to_string();
+        self.cards.push(Card {
+            pin,
+            token: token.clone(),
+            issued: Instant::now(),
+        });
+        token
+    }
+
+    fn resolve(&self, token: &str) -> Option<Pin> {
+        let card = self.cards.iter().find(|c| c.token == token && c.fresh())?;
+        Pin::inspect(card.pin.hwnd).filter(|pin| *pin == card.pin)
+    }
+
+    pub(crate) fn foreground_token(&mut self, hwnd: isize) -> Option<String> {
+        physical(|| {
+            let pin = Pin::inspect(hwnd).ok_or_else(String::new)?;
+            if application(pin.id.pid) == "Terminal" || unsafe { GetForegroundWindow() } != hwnd {
+                return Err(String::new());
+            }
+            Ok(self.remember(pin))
+        })
+        .ok()
+    }
+
+    pub(crate) fn list(&mut self) -> Option<Value> {
+        unsafe extern "system" fn visit(hwnd: isize, data: isize) -> i32 {
+            let windows = unsafe { &mut *(data as *mut Vec<isize>) };
+            if windows.len() < MAX_CARDS && selectable(hwnd) {
+                windows.push(hwnd);
+            }
+            1
+        }
+        physical(|| {
+            let mut handles = Vec::<isize>::new();
+            if unsafe { EnumWindows(visit, &mut handles as *mut _ as isize) } == 0 {
+                return Err(String::new());
+            }
+            let front = unsafe { GetForegroundWindow() };
+            let mut counts = HashMap::<_, usize>::new();
+            let mut items = Vec::new();
+            for hwnd in handles {
+                let (Some(pin), Some(rect)) = (Pin::inspect(hwnd), bounds(hwnd)) else {
+                    continue;
+                };
+                let app = application(pin.id.pid);
+                let index = counts.entry(app).or_default();
+                *index += 1;
+                let token = self.remember(pin);
+                let mut item = area(rect);
+                item["label"] = Value::from(format!("{app} {index}"));
+                item["active"] = Value::from(front == hwnd);
+                item["token"] = Value::from(token);
+                items.push(item);
+            }
+            let (allowed, arranged) = DESKTOP
+                .try_lock()
+                .ok()
+                .and_then(|d| {
+                    d.as_ref().map(|w| {
+                        let mine = w
+                            .remote
+                            .as_ref()
+                            .is_some_and(|pair| pair.owner == self.owner);
+                        (
+                            w.allow_remote && w.active.is_none() && (w.remote.is_none() || mine),
+                            mine,
+                        )
+                    })
+                })
+                .unwrap_or_default();
+            Ok(json!({"items":items,"layoutAllowed":allowed,"arranged":arranged}))
+        })
+        .ok()
+    }
+
+    pub(crate) fn activate(&self, token: &str, current: &impl Fn() -> bool) -> Option<Value> {
+        physical(|| {
+            let pin = self.resolve(token).ok_or_else(String::new)?;
+            if !current() {
+                return Err(String::new());
+            }
+            unsafe {
+                if GetForegroundWindow() != pin.hwnd && SetForegroundWindow(pin.hwnd) == 0 {
+                    return Err(String::new());
+                }
+                for _ in 0..8 {
+                    if GetForegroundWindow() == pin.hwnd && current() && pin.current() {
+                        return bounds(pin.hwnd).map(area).ok_or_else(String::new);
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+            }
+            Err(String::new())
+        })
+        .ok()
+    }
+
+    pub(crate) fn arrange(
+        &self,
+        tokens: &[String],
+        share: u8,
+        stacked: bool,
+        focus: i8,
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        physical(|| {
+            let mut guard = DESKTOP.try_lock().map_err(|_| String::new())?;
+            let workspace = guard.as_mut().ok_or_else(String::new)?;
+            if !workspace.allow_remote
+                || workspace.active.is_some()
+                || workspace
+                    .remote
+                    .as_ref()
+                    .is_some_and(|pair| pair.owner != self.owner)
+            {
+                return Err(String::new());
+            }
+            if tokens.is_empty() {
+                Self::restore_owned(workspace, self.owner)?;
+                return Ok(json!({}));
+            }
+            let pins = tokens
+                .iter()
+                .map(|token| self.resolve(token))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(String::new)?;
+            if !Pin::same_display(&pins) {
+                return Err(String::new());
+            }
+            if workspace
+                .remote
+                .as_ref()
+                .is_some_and(|pair| pair.pins != pins)
+            {
+                Self::restore_owned(workspace, self.owner)?;
+            }
+            let mut pair = match workspace.remote.take() {
+                Some(pair) => pair,
+                None => Pair::new(self.owner, pins)?,
+            };
+            let result = pair.apply(share, stacked, focus, current)?;
+            workspace.remote = Some(pair);
+            Ok(area(result))
+        })
+        .ok()
+    }
+
+    fn restore_owned(w: &mut Workspace, owner: Uuid) -> Result<(), String> {
+        if w.remote.as_ref().is_some_and(|pair| pair.owner == owner) {
+            if let Some(mut pair) = w.remote.take() {
+                pair.restore()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        if let Some(w) = DESKTOP.lock().unwrap().as_mut() {
+            if Self::restore_owned(w, self.owner).is_err() {
+                hbb_common::log::trace!("Ruang layout could not be fully restored");
+            }
+        }
+    }
+}
+
+pub(crate) struct Pair {
+    owner: Uuid,
+    pins: Vec<Pin>,
+    session: Session,
+    applied: Vec<Rect>,
+}
+
+impl Pair {
+    fn new(owner: Uuid, pins: Vec<Pin>) -> Result<Self, String> {
+        let mut windows = Vec::new();
+        for pin in &pins {
+            let id = identity(pin.hwnd)
+                .filter(|id| *id == pin.id)
+                .ok_or_else(String::new)?;
+            windows.push(Window::from_identity(pin.hwnd, id)?);
+        }
+        Ok(Self {
+            owner,
+            pins,
+            session: Session { windows },
+            applied: Vec::new(),
+        })
+    }
+
+    fn apply(
+        &mut self,
+        share: u8,
+        stacked: bool,
+        focus: i8,
+        current: &impl Fn() -> bool,
+    ) -> Result<Rect, String> {
+        if !current()
+            || !self.pins.iter().all(Pin::current)
+            || self
+                .pins
+                .iter()
+                .zip(&self.applied)
+                .any(|(p, r)| bounds(p.hwnd) != Some(*r))
+        {
+            return Err(String::new());
+        }
+        let screen = self.pins[0].screen;
+        self.applied.clear();
+        let result = if focus >= 0 {
+            self.session.focus(focus as usize, screen.w, screen.h)?
+        } else {
+            let rect = self
+                .session
+                .apply(screen.w, screen.h, share.into(), stacked)?;
+            self.session.bring_forward()?;
+            rect
+        };
+        self.applied = self
+            .pins
+            .iter()
+            .map(|pin| bounds(pin.hwnd))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(String::new)?;
+        if !current() || !self.pins.iter().all(Pin::current) {
+            return Err(String::new());
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn restore(&mut self) -> Result<(), String> {
+        physical(|| {
+            for (i, (win, pin)) in self.session.windows.iter_mut().zip(&self.pins).enumerate() {
+                // A local move, changed owner or changed monitor releases this window.
+                if !pin.current()
+                    || self
+                        .applied
+                        .get(i)
+                        .is_some_and(|r| bounds(pin.hwnd) != Some(*r))
+                {
+                    win.changed = false;
+                }
+            }
+            self.session.restore()
+        })
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        if self.session.windows.iter().any(|w| w.changed) && self.restore().is_err() {
+            hbb_common::log::trace!("Ruang layout cleanup failed");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pin(hwnd: isize, monitor: isize) -> Pin {
+        Pin {
+            hwnd,
+            monitor,
+            created: 10,
+            id: Identity {
+                pid: 1,
+                thread: 2,
+                class: String::new(),
+            },
+            screen: Rect {
+                x: -1600,
+                y: 0,
+                w: 1600,
+                h: 1200,
+            },
+        }
+    }
+
+    #[test]
+    fn ruang_c3_expired_foreign_and_reused_process_tokens_are_not_reissued() {
+        let mut a = Shelf::new();
+        let mut b = Shelf::new();
+        let token = a.remember(pin(0, 1));
+        assert_eq!(token, a.remember(pin(0, 1)));
+        assert_ne!(token, b.remember(pin(0, 1)));
+        assert!(b.resolve(&token).is_none());
+        let reused = Pin {
+            created: 20,
+            ..pin(0, 1)
+        };
+        assert_ne!(token, a.remember(reused));
+        a.cards[0].issued -= TOKEN_TTL;
+        assert!(a.resolve(&token).is_none());
+        assert_ne!(token, a.remember(pin(0, 1)));
+    }
+
+    #[test]
+    fn ruang_c5_rejects_duplicate_or_cross_monitor_selections() {
+        assert!(Pin::same_display(&[pin(1, 1), pin(2, 1)]));
+        assert!(!Pin::same_display(&[pin(1, 1), pin(1, 1)]));
+        assert!(!Pin::same_display(&[pin(1, 1), pin(2, 2)]));
+    }
+}

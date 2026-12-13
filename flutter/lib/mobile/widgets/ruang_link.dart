@@ -1,0 +1,185 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ui';
+
+typedef RuangReply = Map<String, dynamic>;
+
+/// Links UI requests to one live RustDesk session. Never replay a timed-out
+/// click, instruction or window selection on another connection.
+class RuangLink {
+  RuangLink({
+    required this.allowed,
+    required this.capabilities,
+    required this.send,
+  });
+  final bool Function() allowed;
+  final int Function() capabilities;
+  final Future<void> Function(String message) send;
+
+  static int _sequence = DateTime.now().microsecondsSinceEpoch;
+  final _pending =
+      <int, ({String op, Timer timer, Completer<RuangReply?> result})>{};
+  int _epoch = 0;
+  int get epoch => _epoch;
+  bool _disposed = false;
+  bool supports(int mask) =>
+      !_disposed && allowed() && (capabilities() & mask) == mask;
+
+  Future<RuangReply?> request(String op, [RuangReply data = const {}]) {
+    const masks = {
+      'focus': 1,
+      'windows': 2,
+      'activate': 2,
+      'arrange': 64,
+      'insert': 8,
+    };
+    final mask = masks[op];
+    if (mask == null || !supports(mask) || _pending.length >= 12)
+      return Future.value();
+    final id = ++_sequence;
+    final payload = <String, dynamic>{...data, 'op': op, 'id': id};
+    if (utf8.encode(jsonEncode(payload)).length >
+        (op == 'insert' ? 65536 : 1024))
+      return Future.value();
+    final reply = Completer<RuangReply?>();
+    final timer = Timer(
+      Duration(
+        milliseconds: op == 'focus'
+            ? 700
+            : op == 'insert'
+            ? 30000
+            : 2600,
+      ),
+      () => _finish(id, null),
+    );
+    _pending[id] = (op: op, timer: timer, result: reply);
+    unawaited(
+      Future<void>.sync(
+        () => send(jsonEncode({'k': 'ruang-v1', 'v': payload})),
+      ).catchError((_) => _finish(id, null)),
+    );
+    return reply.future;
+  }
+
+  void accept(String message) {
+    if (_disposed || message.length > 16384 || !allowed()) return;
+    try {
+      final data = jsonDecode(message);
+      if (data is! RuangReply || data['id'] is! int || data['op'] is! String)
+        return;
+      final id = data['id'] as int;
+      final item = _pending[id];
+      if (item == null || data['op'] != item.op) return;
+      _finish(id, data['ok'] == true ? data : null);
+    } on FormatException {
+      return;
+    }
+  }
+
+  void _finish(int id, RuangReply? result) {
+    final item = _pending.remove(id);
+    if (item == null) return;
+    item.timer.cancel();
+    item.result.complete(result);
+  }
+
+  void invalidate() {
+    _epoch++;
+    for (final id in _pending.keys.toList()) {
+      _finish(id, null);
+    }
+  }
+
+  void dispose() {
+    _disposed = true;
+    invalidate();
+  }
+}
+
+class RuangField {
+  final String? token, field;
+  final Rect? rect;
+  final String state;
+  RuangField(RuangReply reply)
+    : token = validToken(reply['token']),
+      field = validToken(reply['field']),
+      state = reply['state'] is String ? reply['state'] : 'unknown',
+      rect = readBounds(reply);
+  bool get editable => state == 'editable';
+  bool get verified => editable && field != null && token != null;
+  static String? validToken(dynamic v) =>
+      v is String && v.isNotEmpty && v.length <= 128 ? v : null;
+  static Rect? readBounds(RuangReply r) {
+    final values = [r['x'], r['y'], r['w'], r['h']];
+    if (values.any((v) => v is! num || !v.isFinite || v.abs() > 1000000))
+      return null;
+    final nums = values.cast<num>().map((v) => v.toDouble()).toList();
+    if (nums[2] < 0 || nums[3] <= 0) return null;
+    return Rect.fromLTWH(nums[0], nums[1], nums[2], nums[3]);
+  }
+}
+
+/// A click may launch an async UIA probe. Only the latest deliberate click
+/// can affect the on-screen keyboard, even if iOS returns hardware state late.
+class RuangTyping {
+  RuangTyping(
+    this.link, {
+    required this.hardware,
+    required this.ready,
+    required this.onFocus,
+  });
+  final RuangLink link;
+  final Future<bool> Function() hardware;
+  final bool Function() ready;
+  final void Function(RuangField field, bool external) onFocus;
+  int _serial = 0;
+  RuangField? current;
+  RuangField? bookmark;
+  void cancel({bool clear = false}) {
+    _serial++;
+    current = null;
+    if (clear) bookmark = null;
+  }
+
+  void dismiss() {
+    _serial++;
+  }
+
+  Future<void> click() async {
+    cancel();
+    if (!ready() || !link.supports(1)) return;
+    final serial = _serial, epoch = link.epoch;
+    final keyboard = Future<bool>.sync(hardware)
+        .timeout(const Duration(milliseconds: 350), onTimeout: () => true)
+        .catchError((_) => true);
+    final result = await link.request('focus');
+    final external = await keyboard;
+    if (result == null ||
+        serial != _serial ||
+        epoch != link.epoch ||
+        !ready() ||
+        !link.supports(1))
+      return;
+    final target = RuangField(result);
+    current = target;
+    if (target.verified) bookmark = target;
+    if (target.state == 'protected') bookmark = null;
+    onFocus(target, external);
+  }
+
+  Future<bool> stillFocused(RuangField? previous) async {
+    if (previous == null || !previous.verified || !link.supports(1))
+      return false;
+    final serial = _serial, epoch = link.epoch;
+    final result = await link.request('focus', {'field': previous.field});
+    if (result == null ||
+        serial != _serial ||
+        epoch != link.epoch ||
+        !link.supports(1))
+      return false;
+    final now = RuangField(result);
+    return now.verified &&
+        now.field == previous.field &&
+        now.token == previous.token;
+  }
+}
