@@ -1,9 +1,9 @@
 //! Remote selection deliberately bypasses the local title-bearing picker.
 use super::{
     super::{Workspace, DESKTOP},
-    identity, physical, selectable, Bounds, EnumWindows, GetForegroundWindow, GetMonitorInfoW,
-    GetWindowRect, Identity, Monitor, MonitorFromWindow, Rect, Session, SetForegroundWindow,
-    Window,
+    identity, physical, selectable, visible, Bounds, EnumWindows, GetForegroundWindow,
+    GetMonitorInfoW, GetWindowLongW, GetWindowRect, Identity, Monitor, MonitorFromWindow, Rect,
+    Session, SetForegroundWindow, Window,
 };
 use crate::platform::windows::{get_process_executable_path, is_elevated};
 use serde_json::{json, Value};
@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+use winapi::um::winuser::{
+    GWL_EXSTYLE, GWL_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
+};
 use windows::Win32::{
     Foundation::{CloseHandle, FILETIME},
     System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
@@ -93,6 +96,10 @@ impl Pin {
         if !selectable(hwnd) {
             return None;
         }
+        Self::inspect_visible(hwnd)
+    }
+
+    fn inspect_visible(hwnd: isize) -> Option<Self> {
         let id = identity(hwnd)?;
         if matches!(
             id.class.as_str(),
@@ -153,6 +160,11 @@ pub(crate) struct Shelf {
     cards: Vec<Card>,
 }
 
+pub(crate) enum FocusWindow {
+    KeyboardOnly,
+    Token(String),
+}
+
 impl Shelf {
     pub(crate) fn new() -> Self {
         Self {
@@ -187,13 +199,37 @@ impl Shelf {
         Pin::inspect(card.pin.hwnd).filter(|pin| *pin == card.pin)
     }
 
-    pub(crate) fn foreground_token(&mut self, hwnd: isize) -> Option<String> {
+    pub(crate) fn focus_window(&mut self, hwnd: isize, pid: u32) -> Option<FocusWindow> {
         physical(|| {
-            let pin = Pin::inspect(hwnd).ok_or_else(String::new)?;
-            if application(pin.id.pid) == "Terminal" || unsafe { GetForegroundWindow() } != hwnd {
+            // Owned dialogs and fixed-size windows may accept typing without being
+            // eligible for window management or targeted insertion.
+            let layout = selectable(hwnd);
+            if !layout {
+                let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+                let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+                if style & (WS_VISIBLE | WS_CHILD) != WS_VISIBLE
+                    || ex & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) != 0
+                    || !visible(hwnd)
+                {
+                    return Err(String::new());
+                }
+            }
+            let pin = Pin::inspect_visible(hwnd).ok_or_else(String::new)?;
+            if pin.id.pid != pid
+                || application(pid) == "Terminal"
+                || matches!(
+                    pin.id.class.as_str(),
+                    "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS"
+                )
+                || unsafe { GetForegroundWindow() } != hwnd
+            {
                 return Err(String::new());
             }
-            Ok(self.remember(pin))
+            Ok(if layout {
+                FocusWindow::Token(self.remember(pin))
+            } else {
+                FocusWindow::KeyboardOnly
+            })
         })
         .ok()
     }

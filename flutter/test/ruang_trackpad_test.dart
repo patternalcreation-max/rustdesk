@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:flutter_hbb/models/input_model.dart';
@@ -7,6 +8,24 @@ import 'package:flutter_test/flutter_test.dart';
 class _Input extends Fake implements InputModel {
   final clicks = <MouseButtons>[];
   final wheel = <int>[];
+  bool sendDown = true, sendUp = true;
+  @override
+  bool get isViewOnly => false;
+  @override
+  bool keyboardPerm = true;
+  @override
+  bool get keyboardInputAllowed => true;
+  @override
+  bool onPointDownImage(PointerDownEvent e) => sendDown;
+  @override
+  void onPointMoveImage(PointerMoveEvent e) {}
+  @override
+  void onPointUpImage(PointerUpEvent e, {VoidCallback? onPrimaryClick}) {
+    if (!sendUp) return;
+    clicks.add(MouseButtons.left);
+    onPrimaryClick?.call();
+  }
+
   @override
   bool shouldIgnoreTouchTap(Offset pos) => false;
   @override
@@ -116,6 +135,65 @@ void main() {
     await finger.up();
     await t.pump(const Duration(milliseconds: 400));
     expect(primary, [[MouseButtons.left]]);
+  });
+
+  Future<void> showMouse(WidgetTester t) async {
+    input = _Input();
+    primary.clear();
+    await t.pumpWidget(RawPointerMouseRegion(
+      inputModel: input,
+      onPrimaryClick: () => primary.add(input.clicks.toList()),
+      child: Container(color: Colors.grey),
+    ));
+  }
+
+  testWidgets('B2 physical primary click checks focus after forwarding up',
+      (t) async {
+    await showMouse(t);
+    final mouse = await t.startGesture(start, kind: PointerDeviceKind.mouse);
+    expect(primary, isEmpty);
+    await mouse.up();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(primary, [[MouseButtons.left]]);
+  });
+
+  testWidgets('B2 no focus request on drag, secondary or blocked clicks',
+      (t) async {
+    await showMouse(t);
+    for (final reason in ['drag', 'right', 'down', 'up', 'cancel', 'permission']) {
+      input.sendDown = reason != 'down';
+      input.sendUp = reason != 'up';
+      final mouse = await t.startGesture(
+        start,
+        kind: PointerDeviceKind.mouse,
+        buttons: reason == 'right' ? kSecondaryMouseButton : kPrimaryMouseButton,
+      );
+      if (reason == 'drag') {
+        await mouse.moveBy(const Offset(40, 0));
+        await mouse.moveTo(start);
+      }
+      if (reason == 'permission') input.keyboardPerm = false;
+      if (reason == 'cancel') {
+        await mouse.cancel();
+      } else {
+        await mouse.up();
+      }
+      await t.pump(const Duration(milliseconds: 400));
+      expect(primary, isEmpty, reason: reason);
+    }
+  });
+
+  testWidgets('B2 physical double click forwards both releases without focus',
+      (t) async {
+    await showMouse(t);
+    for (var i = 0; i < 2; i++) {
+      final mouse = await t.startGesture(start, kind: PointerDeviceKind.mouse);
+      await mouse.up();
+      await t.pump(const Duration(milliseconds: 85));
+    }
+    expect(input.clicks, [MouseButtons.left, MouseButtons.left]);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(primary, isEmpty);
   });
 
   testWidgets('one finger double tap still opens files', (t) async {

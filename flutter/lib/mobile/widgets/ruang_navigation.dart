@@ -265,7 +265,7 @@ class RuangNavigation extends ChangeNotifier {
     _canvas.applyRuangView((
       center: const Offset(.5, .5),
       zoom: cover ? bounds.fill / bounds.fit : 1.0,
-    ));
+    ), wholeDesktop: !cover);
     close();
   }
 
@@ -341,7 +341,7 @@ class RuangNavigation extends ChangeNotifier {
       if (bounds != null) {
         _canvas.applyRuangView((
           center: const Offset(.5, .5),
-          zoom: fallback ? 1.0 : bounds.fill / bounds.fit
+          zoom: (fallback ? bounds.minimum : bounds.fill) / bounds.fit
         ));
       }
     }
@@ -395,6 +395,7 @@ class RuangNavigation extends ChangeNotifier {
       offset: Offset(_canvas.x, _canvas.y),
       area: bounds.area,
       image: bounds.image,
+      minimum: math.min(bounds.minimum, _canvas.scale),
     );
   }
 
@@ -407,11 +408,14 @@ class RuangNavigation extends ChangeNotifier {
       return;
     }
     motion.add(factor, delta);
-    final scale = bounds.boundScale(motion.scale);
-    final focal = center - Offset(0, _canvas.getAdjustY());
-    final pos = Offset(_canvas.x, _canvas.y);
-    final offset = focal - (focal - delta - pos) * (scale / _canvas.scale);
-    _canvas.applyRuangView(bounds.save(scale, bounds.settle(scale, offset)));
+    // From an explicit Fit, only zooming in should leave the whole desktop.
+    if (_canvas.scale >= bounds.minimum || motion.scale > bounds.fit) {
+      final scale = bounds.boundScale(motion.scale);
+      final focal = center - Offset(0, _canvas.getAdjustY());
+      final pos = Offset(_canvas.x, _canvas.y);
+      final offset = focal - (focal - delta - pos) * (scale / _canvas.scale);
+      _canvas.applyRuangView(bounds.save(scale, bounds.settle(scale, offset)));
+    }
     final edge = motion.next(_visibleScreens, _active);
     if (motion.showMap != _mapHint || edge != _edge) {
       _mapHint = motion.showMap;

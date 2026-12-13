@@ -4,11 +4,89 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart' show ruangDisplayFor;
 import 'package:flutter_hbb/mobile/widgets/ruang_edge.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_keyboard_input.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/models/model.dart' show ruangRevealOffset;
 
 void main() {
-  testWidgets('E1 restore hardware focus after closing a local overlay', (t) async {
+  testWidgets('A second request reopens an attached but hidden iPad keyboard', (
+    t,
+  ) async {
+    final editor = GlobalKey<EditableTextState>();
+    final focus = FocusNode();
+    final controller = TextEditingController();
+    final values = <String>[];
+    addTearDown(focus.dispose);
+    addTearDown(controller.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              RuangKeyboardInput(
+                editor: editor,
+                controller: controller,
+                focus: focus,
+                onChanged: values.add,
+              ),
+              RuangEdge(
+                onAction: (action) {
+                  if (action == RuangAction.keyboard)
+                    editor.currentState!.requestKeyboard();
+                },
+                onChord: (_) {},
+                canType: true,
+                keyboard: false,
+                favorites: RuangChord.parse(''),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(t.testTextInput.isVisible, isFalse);
+    for (var i = 0; i < 2; i++) {
+      await t.tap(find.byIcon(Icons.keyboard_outlined));
+      await t.pump();
+      expect(t.testTextInput.hasAnyClients, isTrue);
+      expect(t.testTextInput.isVisible, isTrue);
+      t.testTextInput.enterText('code $i');
+      await t.pump();
+      t.testTextInput.hide();
+      await t.pump();
+      expect(t.testTextInput.isVisible, isFalse);
+    }
+    expect(values, ['code 0', 'code 1']);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Keyboard is a single tap from a collapsed fullscreen edge', (
+    t,
+  ) async {
+    final actions = <RuangAction>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RuangEdge(
+            onAction: actions.add,
+            onChord: (_) {},
+            canType: true,
+            keyboard: false,
+            favorites: RuangChord.parse(''),
+          ),
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.keyboard_outlined), findsOneWidget);
+    await t.tap(find.byIcon(Icons.keyboard_outlined));
+    await t.pump();
+    expect(actions, [RuangAction.keyboard]);
+    expect(find.text('Esc'), findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('E1 restore hardware focus after closing a local overlay', (
+    t,
+  ) async {
     final focus = FocusNode();
     addTearDown(focus.dispose);
     var resumes = 0, clicks = 0;

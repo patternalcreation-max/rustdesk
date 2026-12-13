@@ -70,7 +70,7 @@ extension _RuangSession on _RemotePageState {
           await const MethodChannel(
             'ruang/ipad',
           ).invokeMethod<bool>('hardwareKeyboard') ??
-          true,
+          false,
       ready: () =>
           _room &&
           _allowed &&
@@ -221,18 +221,60 @@ extension _RuangSession on _RemotePageState {
         field.rect ??
         Rect.fromCenter(center: gFFI.cursorModel.offset, width: 1, height: 2);
     _roomUpdate();
-    if (_showEdit) {
+    if (_roomKeyboardVisible) {
       c.revealRuangCaret();
-    } else if (!external && _autoKeyboard && field.verified) {
-      openKeyboard();
+    } else if (!external && _autoKeyboard && field.canShowKeyboard) {
+      _showRoomKeyboard();
+    }
+  }
+
+  bool get _roomKeyboardVisible =>
+      _showEdit &&
+      (keyboardVisibilityController.isVisible ||
+          View.of(context).viewInsets.bottom > 0);
+
+  void _showRoomKeyboard() {
+    if (!_room ||
+        !_allowed ||
+        _roomBlocked ||
+        gFFI.chatModel.inputNode.hasFocus)
+      return;
+    _timer?.cancel();
+    _iosKeyboardWorkaroundTimer?.cancel();
+    _glide.stop();
+    _nav.stopMomentum();
+    if (!_showEdit || !_mobileFocusNode.hasFocus) {
+      _value = initText;
+      _textController.value = TextEditingValue(
+        text: _value,
+        selection: TextSelection.collapsed(offset: _value.length),
+      );
+    }
+    _roomUpdate(() {
+      _showBar.value = false;
+      _showEdit = true;
+    });
+    // Request the actual text input connection, including on repeated taps
+    // when the node has focus but iPadOS dismissed its keyboard.
+    final state = _roomEditor.currentState;
+    if (state != null) {
+      state.requestKeyboard();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_room && _showEdit && _allowed && !_roomBlocked) {
+          _roomEditor.currentState?.requestKeyboard();
+        }
+      });
     }
   }
 
   void _hideRoomKeyboard() {
+    _roomKeyboardReported = false;
     _typing.dismiss();
     _timer?.cancel();
+    _iosKeyboardWorkaroundTimer?.cancel();
+    gFFI.cursorModel.keyHelpToolsVisibilityChanged(null, false);
     _mobileFocusNode.unfocus();
-    gFFI.invokeMethod('enable_soft_keyboard', false);
     if (!_localBusy) _physicalFocusNode.requestFocus();
     _roomUpdate(() => _showEdit = false);
   }
@@ -330,7 +372,8 @@ extension _RuangSession on _RemotePageState {
     }
     switch (action) {
       case RuangAction.keyboard:
-        if (_allowed) _showEdit ? _hideRoomKeyboard() : openKeyboard();
+        if (_allowed)
+          _roomKeyboardVisible ? _hideRoomKeyboard() : _showRoomKeyboard();
       case RuangAction.monitors:
         _nav.openMap();
       case RuangAction.apps:
@@ -338,6 +381,7 @@ extension _RuangSession on _RemotePageState {
       case RuangAction.backToInput:
         unawaited(_returnToInput());
       case RuangAction.controls:
+        if (_showEdit) _hideRoomKeyboard();
         _roomUpdate(() => _showBar.value = true);
       case RuangAction.disconnect:
         unawaited(_disconnect());
@@ -371,14 +415,29 @@ extension _RuangSession on _RemotePageState {
             RuangInputGate(
               blocked: blocked,
               onResume: () {
-                if (!_room || !_allowed || _roomBlocked || _showEdit ||
+                if (!_room ||
+                    !_allowed ||
+                    _roomBlocked ||
+                    _showEdit ||
                     gFFI.chatModel.inputNode.hasFocus ||
                     gFFI.chatModel.chatWindowOverlayEntry != null ||
                     gFFI.dialogManager.existing(_RuangOverlay.tag) ||
-                    ModalRoute.of(context)?.isCurrent != true) return;
+                    ModalRoute.of(context)?.isCurrent != true)
+                  return;
                 _physicalFocusNode.requestFocus();
               },
-              child: body!,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  body!,
+                  RuangKeyboardInput(
+                    editor: _roomEditor,
+                    controller: _textController,
+                    focus: _mobileFocusNode,
+                    onChanged: handleSoftKeyboardInput,
+                  ),
+                ],
+              ),
             ),
             if (_ready && !blocked && !_showBar.value && !_showGestureHelp)
               RuangEdge(
@@ -390,7 +449,8 @@ extension _RuangSession on _RemotePageState {
                   _nav.stopMomentum();
                   _typing.dismiss();
                 },
-                keyboard: _showEdit,
+                keyboard: _roomKeyboardVisible,
+                automatic: _link.supports(1) ? _autoKeyboard : null,
                 position: _edgePosition,
                 favorites: _favorites,
                 hasApps: apps,
@@ -463,7 +523,8 @@ extension _RuangSession on _RemotePageState {
     final previous = _typing.bookmark;
     final spot = _bookmark;
     if (previous == null || spot == null || !_allowed) return;
-    if (spot.index != gFFI.ffiModel.pi.currentDisplay && !_nav.canSwitch) return;
+    if (spot.index != gFFI.ffiModel.pi.currentDisplay && !_nav.canSwitch)
+      return;
     _suspendNavigation();
     final generation = _link.epoch;
     final target = await _activateApp(previous.token!);
@@ -803,7 +864,7 @@ extension _RuangSession on _RemotePageState {
                     const Divider(),
                     toggle(
                       l('Automatic keyboard', 'Keyboard otomatis'),
-                      _autoKeyboard,
+                      _link.supports(1) && _autoKeyboard,
                       (v) {
                         _autoKeyboard = v;
                         _save('auto-keyboard', v ? 'Y' : 'N');
@@ -813,8 +874,8 @@ extension _RuangSession on _RemotePageState {
                     if (!_link.supports(1))
                       Text(
                         l(
-                          'Requires Ruang on Windows',
-                          'Memerlukan Ruang di Windows',
+                          'Connect to Ruang 77 or later on the PC. The side keyboard works manually.',
+                          'Gunakan Ruang 77 atau lebih baru di PC. Ikon keyboard di tepi tetap bisa dipakai manual.',
                         ),
                       ),
                     if (_link.supports(2))

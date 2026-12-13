@@ -6,17 +6,19 @@ import 'dart:ui';
 typedef RuangView = ({Offset center, double zoom});
 
 class RuangCanvas {
-  const RuangCanvas(this.area, this.image);
+  const RuangCanvas(this.area, this.image, {this.fullscreen = false});
 
   final Size area, image;
+  final bool fullscreen;
   bool get valid =>
       area.isFinite && !area.isEmpty && image.isFinite && !image.isEmpty;
   double get fit =>
       math.min(area.width / image.width, area.height / image.height);
   double get fill =>
       math.max(area.width / image.width, area.height / image.height);
+  double get minimum => fullscreen ? fill : fit;
   double boundScale(double value) =>
-      value.clamp(fit, math.max(1.5, fill)).toDouble();
+      value.clamp(minimum, math.max(1.5, fill)).toDouble();
 
   Offset settle(double scale, Offset offset) {
     double axis(double gap, double position) =>
@@ -35,8 +37,9 @@ class RuangCanvas {
     );
   }
 
-  ({Offset offset, double scale}) restore(RuangView view) {
-    final scale = boundScale(view.zoom * fit);
+  ({Offset offset, double scale}) restore(RuangView view,
+      {bool wholeDesktop = false}) {
+    final scale = wholeDesktop ? fit : boundScale(view.zoom * fit);
     final point =
         Offset(view.center.dx * image.width, view.center.dy * image.height);
     final offset = area.center(Offset.zero) - point * scale;

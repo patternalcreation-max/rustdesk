@@ -92,6 +92,21 @@ void main() {
     },
   );
   test(
+    'A missing hardware-keyboard channel does not suppress a verified field',
+    () async {
+      final local = RuangTyping(
+        link,
+        ready: () => true,
+        hardware: () => Future<bool>.error(StateError('unavailable')),
+        onFocus: (f, attached) => effects.add(attached ? 'hardware' : f.state),
+      );
+      final pending = local.click();
+      answer(0);
+      await pending;
+      expect(effects, ['editable']);
+    },
+  );
+  test(
     'B4 D1 target revalidation rejects changed field and ignores duplicate',
     () async {
       final a = typing.click();
@@ -104,6 +119,30 @@ void main() {
       final c = typing.stillFocused(typing.current);
       answer(2);
       expect(await c, true);
+    },
+  );
+  test(
+    'Validated keyboard-only edits cannot authorize draft insertion',
+    () async {
+      final pending = typing.click();
+      link.accept(
+        jsonEncode({
+          'id': sent.single['id'],
+          'op': 'focus',
+          'ok': true,
+          'state': 'editable',
+          'keyboardOnly': true,
+          'x': 12,
+          'y': 40,
+          'w': 100,
+          'h': 22,
+        }),
+      );
+      await pending;
+      expect(typing.current!.canShowKeyboard, isTrue);
+      expect(typing.bookmark, isNull);
+      expect(await typing.stillFocused(typing.current), isFalse);
+      expect(sent.length, 1);
     },
   );
   testWidgets('B1 malformed and late answers cannot resurrect a request', (

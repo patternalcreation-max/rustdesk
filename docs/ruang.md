@@ -4,6 +4,26 @@ Ruang adalah modifikasi RustDesk untuk bekerja dengan satu atau dua jendela Wind
 
 **Seluruh monitor masih dikirim lewat sesi RustDesk.** Jendela lain, notifikasi, dan layar PC bisa terlihat. Menutup atau menyembunyikan panel tidak memutus koneksi. Setiap orang yang diberi kontrol sesi tetap bisa berinteraksi dengan desktop. Pilih hanya perangkat milikmu, gunakan autentikasi RustDesk, dan tutup konten sensitif sebelum menghubungkan perangkat.
 
+## Perbaikan di build 78
+
+1. Pasang IPA 78 dengan signing pribadi. Di PC, buka **rustdesk.exe** dari hasil ekstraksi Windows 78 dalam mode biasa ketika ada akses langsung atau alternatif. Menyalin paket saja tidak memperbarui proses yang menerima sesi. Host 75 dan 76 tidak mengirim informasi fokus.
+2. Saat desktop muncul, ketuk tombol keyboard di tepi untuk langsung mengetik. Tombol panah membuka pintasan dan bisa diseret. Tekan **⋯** untuk melihat apakah host mendukung deteksi kolom otomatis. Jika tertulis “Keyboard manual”, periksa proses Windows yang menerima sesi.
+3. Ketuk satu kali kolom biasa di Windows. Saat Windows mengenali bidang yang dapat diedit, iPad meminta keyboard. Jika keyboard fisik terpasang, gunakan langsung. Kolom sandi, terminal, jendela administrator dan sebagian editor khusus tetap membutuhkan cara manual. Ruang tidak menebak dari bentuk kursor karena teks baca saja pun dapat menggunakan kursor teks.
+4. Layar penuh memakai **Isi** sebagai batas zoom normal. Jika monitor lebih lebar daripada iPad, geser untuk mencapai tepi kiri dan kanan. Cubit melewati batas untuk membuka peta. **Pas** sengaja memperlihatkan semua isi dengan ruang kosong bila proporsi berbeda. Pilih **Isi** untuk kembali.
+
+### Jalur yang berubah dan alasan pengujian
+
+| Berkas | Perubahan dan risiko yang perlu diuji |
+| --- | --- |
+| `mobile/pages/remote_page.dart`, `mobile/pages/ruang_session.dart`, `mobile/widgets/ruang_keyboard_input.dart` | Klien teks iOS tetap terpasang dan meminta keyboard secara langsung. Uji penutupan lewat iPad, ketuk ulang, izin dicabut, keyboard fisik dan perpindahan fokus. Sesi selain iOS ke Windows tetap memakai jalur awal. |
+| `mobile/widgets/ruang_edge.dart`, `mobile/widgets/ruang_link.dart` | Tombol satu ketukan dan status kemampuan PC. Jika kanal deteksi perangkat gagal, iPadOS menentukan metode input. Izin mengetik saja tidak memberi hak sisip draf. |
+| `common/widgets/remote_input.dart`, `models/input_model.dart` | Pemicu pemeriksaan fokus juga harus menerima klik mouse dan trackpad yang benar-benar diteruskan. Uji drag, klik sekunder, klik ganda dan pembatalan. |
+| `mobile/widgets/adaptive_display.dart`, `mobile/widgets/ruang_display_map.dart`, `mobile/widgets/ruang_navigation.dart`, `models/model.dart`, `models/tablet_viewport.dart` | Batas skala, tepi pan, ukuran keyboard dan pemilihan Pas atau Isi harus konsisten saat rotasi dan menyembunyikan kontrol. Penyesuaian lokal tidak memerlukan izin untuk mengubah resolusi PC. |
+| `src/platform/windows/ruang_focus.rs`, `src/platform/windows/ruang_windows.rs` | Windows dapat memeriksa ulang fokus yang masih berpindah dan mengenali kolom pada dialog tanpa memberi token penataan. Uji perubahan jendela, izin, sandi, bidang hanya baca dan klik yang kedaluwarsa. |
+| `.github/workflows/ruang-ios.yml` | Menjalankan uji geometri tambahan dan menandai paket 78. |
+
+Jalur Dart pada tabel dihitung dari `flutter/lib/`. Uji otomatis terkait ada di `ruang_controls_test.dart`, `ruang_typing_test.dart`, `ruang_trackpad_test.dart`, `ruang_navigation_test.dart` dan `ruang_canvas78_test.dart`. Pengujian iPad fisik tetap terpisah dari build macOS.
+
 ## Build 77 di iPad dan Windows
 
 Gunakan **Ruang 77 pada kedua perangkat** untuk keyboard otomatis, kartu aplikasi, sisip teks terverifikasi dan pengaturan jendela dari iPad. ZIP Windows berisi aplikasi portabel. Ekstrak dulu, lalu jalankan dari PC saat ada akses lokal. Pastikan sesi baru benar-benar ditangani proses 77. Layanan RustDesk lama yang masih menerima sesi tidak memperoleh fitur ini hanya dengan menyalin ZIP. Jangan hentikan satu-satunya koneksi jarak jauh untuk berpindah versi. IPA arm64 perlu ditandatangani sebelum dipasang.

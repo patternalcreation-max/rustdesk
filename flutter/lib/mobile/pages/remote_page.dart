@@ -36,6 +36,7 @@ import '../widgets/custom_scale_widget.dart';
 import '../../models/tablet_viewport.dart' show RuangView;
 import '../widgets/ruang_link.dart';
 import '../widgets/ruang_edge.dart';
+import '../widgets/ruang_keyboard_input.dart';
 import '../widgets/ruang_materials.dart';
 import '../widgets/ruang_navigation.dart';
 import '../widgets/ruang_quality.dart';
@@ -118,6 +119,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final keyboardVisibilityController = KeyboardVisibilityController();
   late final StreamSubscription<bool> keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
+  final _roomEditor = GlobalKey<EditableTextState>();
+  bool _roomKeyboardReported = false;
   final FocusNode _physicalFocusNode = FocusNode();
   // The mobile Overlay retains its initial entry. Rebuild the input field
   // explicitly, even when the desktop is still and the dock stays hidden.
@@ -411,6 +414,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void onSoftKeyboardChanged(bool visible) {
     if (!mounted || (_room && _localBusy)) return;
+    if (_room && !_showGestureHelp && !gFFI.chatModel.inputNode.hasFocus &&
+        gFFI.chatModel.chatWindowOverlayEntry == null) {
+      if (!_showEdit) return;
+      if (visible) {
+        _roomKeyboardReported = true;
+        gFFI.cursorModel.keyHelpToolsVisibilityChanged(null, true);
+        _roomUpdate();
+      } else if (_roomKeyboardReported) {
+        // A local sheet's final hide event may arrive during the next request.
+        _hideRoomKeyboard();
+      }
+      return;
+    }
     if (_room && !visible && _showEdit) {
       _typing.dismiss();
       _timer?.cancel();
@@ -555,7 +571,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
-    if (!inputModel.keyboardInputAllowed || _roomBlocked || (_room && !_allowed)) {
+    if (!inputModel.keyboardInputAllowed || _roomBlocked ||
+        (_room && (!_allowed || !_showEdit))) {
       return;
     }
     if (isIOS) {
@@ -578,6 +595,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void openKeyboard() {
+    if (_room) {
+      _showRoomKeyboard();
+      return;
+    }
     final allowWaylandKeyboard =
         mainGetPeerBoolOptionSync(widget.id, kPeerOptionAllowWaylandKeyboard);
     if (shouldShowWaylandKeyboardPrompt(
@@ -767,7 +788,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // the dock here too so a hide/show immediately changes the actual canvas.
   Widget _mobileViewport(BuildContext context, bool visible, Widget? child) {
     final windows = isIOS && Provider.of<FfiModel>(context).isPeerWindows;
-    final fullscreen = windows && !visible && _activeMonitor() != null;
+    final fullscreen = windows && !visible;
     return SafeArea(
       top: !fullscreen,
       bottom: !fullscreen,
@@ -842,6 +863,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget getRawPointerAndKeyBody(Widget child) {
     final ffiModel = Provider.of<FfiModel>(context);
     return RawPointerMouseRegion(
+      onPrimaryClick: _room ? _primary : null,
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
       // Disable RawKeyFocusScope before the connecting is established.
@@ -1112,6 +1134,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         Obx(() {
           final chatKeyboardRequested =
               gFFI.chatModel.softKeyboardRequested.value;
+          if (_room && !_showGestureHelp && !chatKeyboardRequested) {
+            return const SizedBox.shrink();
+          }
           return KeyHelpTools(
               keyboardIsVisible: keyboardVisibilityController.isVisible &&
                   (_showEdit || chatKeyboardRequested),
@@ -1135,7 +1160,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             SizedBox(
               width: 0,
               height: 0,
-              child: !_showEdit
+              child: _room || !_showEdit
                   ? Container()
                   : TextFormField(
                       textInputAction: TextInputAction.newline,

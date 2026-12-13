@@ -18,6 +18,8 @@ const _screens = {
 
 class _Cursor extends Fake implements CursorModel {
   @override
+  Offset get offset => const Offset(-10000, -10000);
+  @override
   bool get lastKeyboardIsVisible => false;
   @override
   Rect? get keyHelpToolsRectToAdjustCanvas => null;
@@ -181,6 +183,56 @@ void main() {
     await t.tap(find.text('Monitor 1'));
     await t.pump();
     expect(nav.blocked, isFalse);
+  });
+
+  testWidgets('Fullscreen pinch stops at Fill, Fit is an explicit choice',
+      (t) async {
+    await show(t);
+    final c = session.canvasModel;
+    for (final area in [canvas.area, canvas.area.flipped]) {
+      final viewport = TabletViewport(area, fullscreen: true);
+      c.setTabletViewport(viewport);
+      final bounds = RuangCanvas(area, canvas.image);
+      void covers() {
+        expect(c.x, lessThanOrEqualTo(0));
+        expect(c.y, lessThanOrEqualTo(0));
+        expect(c.x + canvas.image.width * c.scale,
+            greaterThanOrEqualTo(area.width - 1e-6));
+        expect(c.y + canvas.image.height * c.scale,
+            greaterThanOrEqualTo(area.height - 1e-6));
+      }
+
+      covers();
+      nav.begin(true);
+      nav.transform(.94, area.center(Offset.zero), Offset.zero);
+      nav.end(false);
+      expect(c.scale, closeTo(bounds.fill, 1e-6));
+      for (final delta in [5000.0, -5000.0]) {
+        nav.begin(false);
+        nav.transform(1, Offset.zero, Offset(delta, delta));
+        nav.end(true);
+        covers();
+      }
+      nav.begin(true);
+      nav.transform(.85, area.center(Offset.zero), Offset.zero);
+      nav.end(false);
+      await t.pump();
+      expect(find.text('Fit'), findsOneWidget);
+      await t.tap(find.text('Fit'));
+      await t.pump();
+      expect(c.scale, closeTo(bounds.fit, 1e-6));
+      expect(c.y,
+          closeTo((area.height - canvas.image.height * c.scale) / 2, 1e-6));
+      nav.openMap();
+      await t.pump();
+      await t.tap(find.text('Fill'));
+      await t.pump();
+      covers();
+    }
+    session.ffiModel.pi.displays[1].height = 2520;
+    session.ffiModel.select(1);
+    expect(c.scale, closeTo(canvas.area.height / 1440, 1e-6));
+    nav.clear();
   });
 
   testWidgets('C2 frame_lama_saat_B_dipilih', (t) async {

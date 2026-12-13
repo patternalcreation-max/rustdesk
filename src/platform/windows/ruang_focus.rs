@@ -1,5 +1,5 @@
 //! Inspect only focus metadata. In particular, do not invoke Value or GetText.
-use super::Shelf;
+use super::super::layout::windows::{FocusWindow, Shelf};
 use crate::{portable_service::client as portable, server::input_service::ruang_insert};
 use serde_json::{json, Value};
 use std::{thread, time::Duration};
@@ -9,7 +9,7 @@ use winapi::um::winuser::{
     VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::{
-    Foundation::POINT,
+    Foundation::{POINT, RECT},
     System::{
         Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -133,9 +133,26 @@ impl Focus {
             None => return None,
         };
         // User32 returns from SendInput before the destination processes the click.
-        if click.is_some() {
+        if click.is_some() && verify.is_none() {
             thread::sleep(Duration::from_millis(40));
+            if !current() {
+                return None;
+            }
+            let hwnd = unsafe { GetForegroundWindow() };
+            let active =
+                || current() && !portable::running() && unsafe { GetForegroundWindow() == hwnd };
+            return confirm_click(&active, || self.inspect(shelf, click, None, &active));
         }
+        self.inspect(shelf, click, verify, current)
+    }
+
+    fn inspect(
+        &mut self,
+        shelf: &mut Shelf,
+        click: Option<(i32, i32)>,
+        verify: Option<&Target>,
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
         let api = self.automation()?;
         if !current() {
             return None;
@@ -201,19 +218,21 @@ impl Focus {
             }
             rect
         };
-        let token = shelf.foreground_token(hwnd as isize)?;
-        if verify.is_some_and(|t| t.token != token) || !current() {
+        let window = shelf.focus_window(hwnd as isize, pid)?;
+        if !current() {
             return None;
         }
+        let token = match window {
+            FocusWindow::KeyboardOnly if click.is_some() && verify.is_none() => {
+                return editable_reply(bounds, None);
+            }
+            FocusWindow::Token(token) if !verify.is_some_and(|t| t.token != token) => token,
+            _ => return None,
+        };
         let field = verify
             .map(|t| t.field.clone())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let data = json!({
-            "state":"editable", "token":token, "field":field,
-            "x":bounds.left, "y":bounds.top,
-            "w":bounds.right.checked_sub(bounds.left)?,
-            "h":bounds.bottom.checked_sub(bounds.top)?,
-        });
+        let data = editable_reply(bounds, Some((&token, &field)))?;
         self.target = Some(Target {
             element,
             token,
@@ -221,6 +240,39 @@ impl Focus {
         });
         Some(data)
     }
+}
+
+fn confirm_click(
+    current: &impl Fn() -> bool,
+    mut inspect: impl FnMut() -> Option<Value>,
+) -> Option<Value> {
+    if !current() {
+        return None;
+    }
+    // A provider may publish the new focus after the mouse-up. Never retry
+    // a definitive response (including a password or read-only field).
+    let mut result = inspect();
+    if result.is_none() && current() {
+        thread::sleep(Duration::from_millis(75));
+        result = current().then(inspect).flatten();
+    }
+    result.filter(|_| current())
+}
+
+fn editable_reply(bounds: RECT, target: Option<(&str, &str)>) -> Option<Value> {
+    let mut data = json!({
+        "state":"editable",
+        "x":bounds.left, "y":bounds.top,
+        "w":bounds.right.checked_sub(bounds.left)?,
+        "h":bounds.bottom.checked_sub(bounds.top)?,
+    });
+    if let Some((token, field)) = target {
+        data["token"] = Value::from(token);
+        data["field"] = Value::from(field);
+    } else {
+        data["keyboardOnly"] = Value::Bool(true);
+    }
+    Some(data)
 }
 
 fn read_only(element: &IUIAutomationElement) -> Option<bool> {
@@ -242,5 +294,60 @@ fn read_only(element: &IUIAutomationElement) -> Option<bool> {
             return None;
         }
         bool::try_from(&flag).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_edit_outside_layout_allows_only_keyboard() {
+        let bounds = RECT {
+            left: -40,
+            top: 10,
+            right: 120,
+            bottom: 38,
+        };
+        assert_eq!(
+            editable_reply(bounds, None),
+            Some(json!({
+                "state":"editable", "keyboardOnly":true, "x":-40, "y":10, "w":160, "h":28
+            }))
+        );
+        assert_eq!(
+            editable_reply(bounds, Some(("window", "field"))),
+            Some(json!({
+                "state":"editable", "token":"window", "field":"field",
+                "x":-40, "y":10, "w":160, "h":28
+            }))
+        );
+    }
+
+    #[test]
+    fn delayed_focus_requires_a_still_authorized_click() {
+        let hit = json!({"state":"editable","keyboardOnly":true});
+        let mut events = [None, Some(hit.clone())].into_iter();
+        assert_eq!(
+            confirm_click(&|| true, || events.next().flatten()),
+            Some(hit.clone())
+        );
+        let active = std::cell::Cell::new(true);
+        assert_eq!(
+            confirm_click(&|| active.get(), || {
+                if active.replace(false) {
+                    None
+                } else {
+                    Some(hit.clone())
+                }
+            }),
+            None
+        );
+        active.set(true);
+        let revoked = confirm_click(&|| active.get(), || {
+            active.set(false);
+            Some(hit.clone())
+        });
+        assert!(revoked.is_none());
     }
 }

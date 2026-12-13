@@ -103,6 +103,7 @@ class RuangEdge extends StatefulWidget {
     required this.canType,
     required this.keyboard,
     required this.favorites,
+    this.automatic,
     this.position = '',
     this.onPosition,
     this.hasApps = false,
@@ -118,6 +119,7 @@ class RuangEdge extends StatefulWidget {
   final ValueChanged<RuangChord> onChord;
   final List<RuangChord> favorites;
   final String position;
+  final bool? automatic;
   final ValueChanged<String>? onPosition;
   final VoidCallback? onActivity;
   final bool canType,
@@ -183,7 +185,7 @@ class _RuangEdgeState extends State<RuangEdge> {
 
   void _choose(RuangAction action) {
     widget.onActivity?.call();
-    _close();
+    if (!_pinned || action != RuangAction.keyboard) _close();
     widget.onAction(action);
   }
 
@@ -225,16 +227,6 @@ class _RuangEdgeState extends State<RuangEdge> {
   Widget _bar(double available) {
     final l = dockLabel;
     final controls = <Widget>[
-      _icon(
-        widget.keyboard
-            ? Icons.keyboard_hide_outlined
-            : Icons.keyboard_outlined,
-        widget.keyboard
-            ? l('Hide keyboard', 'Tutup keyboard')
-            : l('Keyboard', 'Keyboard'),
-        widget.canType ? () => _choose(RuangAction.keyboard) : null,
-        active: true,
-      ),
       _icon(
         Icons.monitor_outlined,
         l('Monitors', 'Monitor'),
@@ -359,6 +351,29 @@ class _RuangEdgeState extends State<RuangEdge> {
                     _icon(Icons.close, l('Close', 'Tutup'), _close),
                   ],
                 ),
+                if (widget.canType)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
+                    child: Text(
+                      widget.automatic == null
+                          ? l(
+                              'Manual keyboard · Connect to Ruang 77+ on the PC for automatic opening.',
+                              'Keyboard manual · Gunakan Ruang 77+ di PC agar terbuka otomatis.',
+                            )
+                          : widget.automatic!
+                          ? l(
+                              'Automatic keyboard on supported fields',
+                              'Keyboard otomatis di kolom yang didukung',
+                            )
+                          : l('Manual keyboard', 'Keyboard manual'),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Color(0xffc4c7d6),
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                const Divider(height: 10, color: _line),
                 row(
                   Icons.edit_note_rounded,
                   l('Prompt drafts', 'Draf prompt'),
@@ -422,20 +437,29 @@ class _RuangEdgeState extends State<RuangEdge> {
         builder: (context, c) {
           if (c.maxWidth < 54 || c.maxHeight < 44)
             return const SizedBox.shrink();
-          final travel = math.max(c.maxHeight - 52, 1.0);
-          final space = math.max(0.0, c.maxWidth - 56);
+          final direct = widget.canType && c.maxHeight >= 92;
+          final height = direct ? 89.0 : 44.0;
+          final travel = math.max(c.maxHeight - height, 1.0);
+          final space = math.max(0.0, c.maxWidth - 54);
           final y = _y * travel;
+          final anchor = direct ? 67.0 : 22.0;
+          final keyboard = widget.keyboard;
           return Stack(
             clipBehavior: Clip.none,
             children: [
-              if (_open && space >= 96)
+              if (_open && space >= 132)
                 Positioned(
                   left: _left ? 52 : null,
                   right: _left ? null : 52,
-                  top: _menu ? 0 : y,
+                  top: _menu
+                      ? 0
+                      : math.max(
+                          0.0,
+                          math.min(c.maxHeight - 48, y + anchor - 24),
+                        ),
                   bottom: _menu ? 0 : null,
                   child: Align(
-                    alignment: Alignment(0, _y * 2 - 1),
+                    alignment: Alignment(_left ? -1 : 1, _y * 2 - 1),
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: space),
                       child: _menu ? _actions(space, c.maxHeight) : _bar(space),
@@ -446,65 +470,90 @@ class _RuangEdgeState extends State<RuangEdge> {
                 top: y,
                 left: _left ? 0 : null,
                 right: _left ? null : 0,
-                child: Semantics(
-                  button: true,
-                  label: _open
-                      ? l('Hide shortcuts', 'Tutup pintasan')
-                      : l('Show shortcuts', 'Buka pintasan'),
-                  hint: l('Hold for keyboard', 'Tahan untuk keyboard'),
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _toggle,
-                    onLongPress: widget.canType
-                        ? () => _choose(RuangAction.keyboard)
-                        : null,
-                    onPanStart: (_) {
-                      widget.onActivity?.call();
-                      _timer?.cancel();
-                      setState(() => _dim = false);
-                    },
-                    onPanUpdate: (d) {
-                      final box = context.findRenderObject();
-                      if (box is! RenderBox) return;
-                      final p = box.globalToLocal(d.globalPosition);
-                      setState(() {
-                        _left = p.dx < c.maxWidth / 2;
-                        _y = ((p.dy - 22) / travel).clamp(0.0, 1.0).toDouble();
-                      });
-                    },
-                    onPanEnd: (_) {
-                      widget.onPosition?.call(
-                        '${_left ? 'L' : 'R'},${_y.toStringAsFixed(4)}',
-                      );
-                      _later();
-                    },
-                    onPanCancel: _later,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 220),
-                      opacity: _dim && !_open ? .48 : 1,
-                      child: SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Center(
-                          child: Container(
-                            width: _open ? 40 : 28,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: _open ? const Color(0xff6355ce) : _surface,
-                              border: Border.all(color: _line, width: .7),
-                              borderRadius: BorderRadius.circular(18),
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 200),
+                  opacity: _dim && !_open && !keyboard ? .58 : 1,
+                  child: SizedBox(
+                    width: 44,
+                    height: height,
+                    child: _panel(
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (direct) ...[
+                            SizedBox.square(
+                              dimension: 44,
+                              child: _icon(
+                                keyboard
+                                    ? Icons.keyboard_hide_outlined
+                                    : Icons.keyboard_outlined,
+                                keyboard
+                                    ? l('Hide keyboard', 'Tutup keyboard')
+                                    : l('Show keyboard', 'Buka keyboard'),
+                                () => _choose(RuangAction.keyboard),
+                                active: keyboard,
+                              ),
                             ),
-                            child: Icon(
-                              _open
-                                  ? Icons.close_rounded
-                                  : _left
-                                  ? Icons.chevron_right
-                                  : Icons.chevron_left,
-                              color: Colors.white,
-                              size: 20,
+                            const Divider(
+                              height: 1,
+                              thickness: 1,
+                              indent: 9,
+                              endIndent: 9,
+                              color: _line,
+                            ),
+                          ],
+                          Semantics(
+                            button: true,
+                            label: _open
+                                ? l('Hide shortcuts', 'Tutup pintasan')
+                                : l('Show shortcuts', 'Buka pintasan'),
+                            hint: l('Drag to move', 'Seret untuk memindahkan'),
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _toggle,
+                              onLongPress: widget.canType
+                                  ? () => _choose(RuangAction.keyboard)
+                                  : null,
+                              onPanStart: (_) {
+                                widget.onActivity?.call();
+                                _timer?.cancel();
+                                setState(() => _dim = false);
+                              },
+                              onPanUpdate: (d) {
+                                final box = context.findRenderObject();
+                                if (box is! RenderBox) return;
+                                final p = box.globalToLocal(d.globalPosition);
+                                setState(() {
+                                  _left = p.dx < c.maxWidth / 2;
+                                  _y = ((p.dy - anchor) / travel)
+                                      .clamp(0.0, 1.0)
+                                      .toDouble();
+                                });
+                              },
+                              onPanEnd: (_) {
+                                widget.onPosition?.call(
+                                  '${_left ? 'L' : 'R'},${_y.toStringAsFixed(4)}',
+                                );
+                                _later();
+                              },
+                              onPanCancel: _later,
+                              child: SizedBox.square(
+                                dimension: 44,
+                                child: Center(
+                                  child: Icon(
+                                    _open
+                                        ? Icons.close_rounded
+                                        : _left
+                                        ? Icons.chevron_right
+                                        : Icons.chevron_left,
+                                    color: _open ? _violet : Colors.white,
+                                    size: 22,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
                   ),

@@ -52,18 +52,18 @@ class RuangMotion {
     required this.offset,
     required this.area,
     required this.image,
-  });
+    double? minimum,
+  }) : minimum = minimum ??
+            math.min(area.width / image.width, area.height / image.height);
 
   final bool pinch;
   final Size area, image;
   final Offset offset;
+  final double minimum;
   double scale;
   double _travel = 0;
 
-  bool get showMap =>
-      pinch &&
-      scale <=
-          .88 * math.min(area.width / image.width, area.height / image.height);
+  bool get showMap => pinch && scale <= .88 * minimum;
 
   int? next(Map<int, Rect> screens, int current) {
     if (pinch || _travel.abs() < 56) return null;

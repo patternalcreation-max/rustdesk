@@ -1828,14 +1828,15 @@ class InputModel {
     return dt >= 0 && dt < kTouchAfterMouseWindowMs;
   }
 
-  void onPointDownImage(PointerDownEvent e) {
+  /// Returns true only for an absolute mouse press forwarded to the peer.
+  bool onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
-    if (isViewOnly && !showMyCursor) return;
-    if (isViewCamera) return;
+    if (isViewOnly && !showMyCursor) return false;
+    if (isViewCamera) return false;
 
     // Track mouse down events for duplicate detection on iOS.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -1854,7 +1855,7 @@ class InputModel {
     if (e.kind != ui.PointerDeviceKind.mouse) {
       // Ignore duplicate touch events that follow a recent mouse click (iOS Magic Mouse issue).
       if (isPhysicalMouse.value && _shouldIgnoreTouchAfterMouse(nowMs)) {
-        return;
+        return false;
       }
       if (isPhysicalMouse.value) {
         isPhysicalMouse.value = false;
@@ -1868,12 +1869,14 @@ class InputModel {
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventDown));
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition);
+        return handleMouse(_getMouseEvent(e, _kMouseEventDown), canvasPosition) !=
+            null;
       }
     }
+    return false;
   }
 
-  void onPointUpImage(PointerUpEvent e) {
+  void onPointUpImage(PointerUpEvent e, {VoidCallback? onPrimaryClick}) {
     if (isDesktop) _queryOtherWindowCoords = false;
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
@@ -1891,7 +1894,8 @@ class InputModel {
             .sendRelativeMouseButton(_getMouseEvent(e, _kMouseEventUp));
       } else {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
-        handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition);
+        handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition,
+            onPrimaryUp: onPrimaryClick);
       }
     }
   }
@@ -2229,12 +2233,18 @@ class InputModel {
     bool onExit = false,
     bool moveCanvas = true,
     bool edgeScroll = false,
+    VoidCallback? onPrimaryUp,
   }) {
     final evtToPeer = processEventToPeer(evt, offset,
         onExit: onExit, moveCanvas: moveCanvas, edgeScroll: edgeScroll);
     if (evtToPeer != null) {
-      bind.sessionSendMouse(
+      final sent = bind.sessionSendMouse(
           sessionId: sessionId, msg: json.encode(modify(evtToPeer)));
+      if (onPrimaryUp != null &&
+          evtToPeer['type'] == kMouseEventTypeUp &&
+          evtToPeer['buttons'] == MouseButtons.left.value) {
+        unawaited(sent.then((_) => onPrimaryUp()));
+      }
     }
     return evtToPeer;
   }

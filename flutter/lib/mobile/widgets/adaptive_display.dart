@@ -157,7 +157,7 @@ class AdaptiveDisplay {
     validate();
     final screen = monitor();
     final local = _fullscreen || _projectedFullscreen;
-    if (screen == null || (mode == FitMode.off && !_fullscreen)) {
+    if (!_fullscreen && (screen == null || mode == FitMode.off)) {
       if (_projectedFullscreen) {
         _projectedFullscreen = false;
         project(null);
@@ -175,7 +175,7 @@ class AdaptiveDisplay {
     );
     // Both directions of a dock toggle are local, even if the user previously
     // enabled adaptive resolution for the visible workspace.
-    if (local || mode != FitMode.resolution) return;
+    if (local || mode != FitMode.resolution || screen == null) return;
     final next = screen.bestFit(viewport, textPercent);
     if (next == null || next == _sent || next == screen.current) return;
     _sent = next;
@@ -199,7 +199,7 @@ class AdaptiveDisplay {
     _mode = FitMode.off;
     _initial = null;
     _sent = null;
-    _projectedFullscreen = _fullscreen && monitor() != null;
+    _projectedFullscreen = _fullscreen;
     project(_projectedFullscreen
         ? TabletViewport(viewport, fullscreen: true)
         : null);

@@ -2362,26 +2362,30 @@ class CanvasModel with ChangeNotifier {
   Size? mobileCanvasSize;
   bool get tabletFullscreen => _tabletViewport?.fullscreen ?? false;
   bool _workspaceAnchored = false;
-  RuangView? _ruangView;
+  ({RuangView view, bool wholeDesktop})? _ruangView;
 
   RuangCanvas? get ruangCanvas {
     final rect = parent.target?.ffiModel.rect;
     if (rect == null) return null;
-    final canvas = RuangCanvas(getSize(), rect.size);
+    final canvas =
+        RuangCanvas(getSize(), rect.size, fullscreen: tabletFullscreen);
     return canvas.valid ? canvas : null;
   }
 
-  void applyRuangView(RuangView view, {bool notify = true}) {
+  void applyRuangView(RuangView view,
+      {bool notify = true, bool wholeDesktop = false}) {
     final canvas = ruangCanvas;
     if (canvas == null) return;
-    final result = canvas.restore(view);
+    final result = canvas.restore(view, wholeDesktop: wholeDesktop);
     _size = canvas.area;
     _scale = result.scale;
     _x = result.offset.dx;
     _y = result.offset.dy;
     _workspaceAnchored = false;
     isMobileCanvasChanged = true;
-    _ruangView = canvas.save(_scale, result.offset);
+    // Keep the requested zoom. A temporary minimum in portrait must not
+    // overwrite the landscape zoom when the tablet turns back.
+    _ruangView = (view: view, wholeDesktop: wholeDesktop);
     if (notify) notifyListeners();
   }
 
@@ -2453,6 +2457,14 @@ class CanvasModel with ChangeNotifier {
       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
 
   Size getSize() {
+    if (tabletFullscreen) {
+      final view = WidgetsBinding.instance.platformDispatcher.views.first;
+      // Keyboard visibility and the shortcut bar can lag the actual inset.
+      if (view.viewInsets.bottom == 0) return _tabletViewport!.size;
+      final size = view.physicalSize / view.devicePixelRatio;
+      final inset = view.viewInsets.bottom / view.devicePixelRatio;
+      return Size(size.width, max(0, size.height - inset - getAdjustY()));
+    }
     final mediaData = MediaQueryData.fromView(ui.window);
     final measured = _tabletViewport?.size ?? mobileCanvasSize;
     if (measured != null &&
@@ -2466,9 +2478,7 @@ class CanvasModel with ChangeNotifier {
     double h = size.height - topToEdge - bottomToEdge;
     if (isMobile) {
       // Account for horizontal safe area insets on both orientations.
-      if (!tabletFullscreen) {
-        w = w - mediaData.padding.left - mediaData.padding.right;
-      }
+      w = w - mediaData.padding.left - mediaData.padding.right;
       // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
       // bottom overlay (e.g. key-help tools) so the canvas is not covered.
       h = h -
@@ -2479,7 +2489,7 @@ class CanvasModel with ChangeNotifier {
       //  - Portrait: additionally subtract top padding (e.g. status bar / notch)
       //  - Landscape: does not subtract mediaData.padding.top/bottom (home indicator auto-hides)
       final isPortrait = size.height > size.width;
-      if (isPortrait && !tabletFullscreen) {
+      if (isPortrait) {
         // In portrait mode, subtract the top safe-area padding (e.g. status bar / notch)
         // so the remote image is not truncated, while keeping the bottom inset to avoid
         // introducing unnecessary blank space around the canvas.
@@ -2501,7 +2511,10 @@ class CanvasModel with ChangeNotifier {
   double getAdjustY() {
     final bottom =
         parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0.0;
-    if (tabletFullscreen) return bottom;
+    if (tabletFullscreen) {
+      final view = WidgetsBinding.instance.platformDispatcher.views.first;
+      return view.viewInsets.bottom > 0 ? bottom : 0;
+    }
     return max(bottom - MediaQueryData.fromView(ui.window).padding.top, 0);
   }
 
@@ -2536,7 +2549,8 @@ class CanvasModel with ChangeNotifier {
     if (rect == null || rect.isEmpty || getSize() != tablet.size) return false;
     final manual = _ruangView;
     if (manual != null) {
-      applyRuangView(manual, notify: notify);
+      applyRuangView(manual.view,
+          notify: notify, wholeDesktop: manual.wholeDesktop);
       return true;
     }
     final view = tablet.transform(rect.size);
@@ -2918,13 +2932,15 @@ class CanvasModel with ChangeNotifier {
   }
 
   void _boundRuangPan() {
-    if (_ruangView == null) return;
+    if (_ruangView == null && !tabletFullscreen) return;
     final canvas = ruangCanvas;
     if (canvas == null) return;
     final pos = canvas.settle(_scale, Offset(_x, _y));
     _x = pos.dx;
     _y = pos.dy;
-    _ruangView = canvas.save(_scale, pos);
+    if (_ruangView?.wholeDesktop == false) {
+      _ruangView = (view: canvas.save(_scale, pos), wholeDesktop: false);
+    }
   }
 
   // mobile only
@@ -2933,7 +2949,9 @@ class CanvasModel with ChangeNotifier {
     final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
-    final mins = parent.target?.imageModel.minScale ?? 1;
+    final mins = (tabletFullscreen ? ruangCanvas?.minimum : null) ??
+        parent.target?.imageModel.minScale ??
+        1;
     if (_scale > maxs) _scale = maxs;
     if (_scale < mins) _scale = mins;
     // (focalPoint.dx - _x_1) / s1 + displayOriginX = (focalPoint.dx - _x_2) / s2 + displayOriginX

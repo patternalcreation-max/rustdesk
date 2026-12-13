@@ -97,16 +97,21 @@ class RuangLink {
 }
 
 class RuangField {
+  final bool keyboardOnly;
   final String? token, field;
   final Rect? rect;
   final String state;
   RuangField(RuangReply reply)
-    : token = validToken(reply['token']),
+    : keyboardOnly = reply['keyboardOnly'] == true,
+      token = validToken(reply['token']),
       field = validToken(reply['field']),
       state = reply['state'] is String ? reply['state'] : 'unknown',
       rect = readBounds(reply);
   bool get editable => state == 'editable';
-  bool get verified => editable && field != null && token != null;
+  bool get verified =>
+      editable && !keyboardOnly && field != null && token != null;
+  bool get canShowKeyboard =>
+      verified || (editable && keyboardOnly && rect != null);
   static String? validToken(dynamic v) =>
       v is String && v.isNotEmpty && v.length <= 128 ? v : null;
   static Rect? readBounds(RuangReply r) {
@@ -149,9 +154,7 @@ class RuangTyping {
     cancel();
     if (!ready() || !link.supports(1)) return;
     final serial = _serial, epoch = link.epoch;
-    final keyboard = Future<bool>.sync(hardware)
-        .timeout(const Duration(milliseconds: 350), onTimeout: () => true)
-        .catchError((_) => true);
+    final keyboard = _hardwareAttached();
     final result = await link.request('focus');
     final external = await keyboard;
     if (result == null ||
@@ -163,8 +166,17 @@ class RuangTyping {
     final target = RuangField(result);
     current = target;
     if (target.verified) bookmark = target;
-    if (target.state == 'protected') bookmark = null;
+    if (target.state == 'protected' || target.keyboardOnly) bookmark = null;
     onFocus(target, external);
+  }
+
+  Future<bool> _hardwareAttached() async {
+    try {
+      return await hardware().timeout(const Duration(milliseconds: 220));
+    } catch (_) {
+      // iPadOS can still choose its input method for a verified edit.
+      return false;
+    }
   }
 
   Future<bool> stillFocused(RuangField? previous) async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -721,7 +722,7 @@ class _RawTouchGestureDetectorRegionState
   }
 }
 
-class RawPointerMouseRegion extends StatelessWidget {
+class RawPointerMouseRegion extends StatefulWidget {
   final InputModel inputModel;
   final Widget child;
   final MouseCursor? cursor;
@@ -729,6 +730,7 @@ class RawPointerMouseRegion extends StatelessWidget {
   final PointerExitEventListener? onExit;
   final PointerDownEventListener? onPointerDown;
   final PointerUpEventListener? onPointerUp;
+  final VoidCallback? onPrimaryClick;
 
   RawPointerMouseRegion({
     this.onEnter,
@@ -736,23 +738,100 @@ class RawPointerMouseRegion extends StatelessWidget {
     this.cursor,
     this.onPointerDown,
     this.onPointerUp,
+    this.onPrimaryClick,
     required this.inputModel,
     required this.child,
   });
 
   @override
+  State<RawPointerMouseRegion> createState() => _RawPointerMouseRegionState();
+}
+
+class _RawPointerMouseRegionState extends State<RawPointerMouseRegion> {
+  PointerDownEvent? _press;
+  Timer? _single;
+
+  @override
+  void dispose() {
+    _single?.cancel();
+    super.dispose();
+  }
+
+  bool get _canClick =>
+      widget.onPrimaryClick != null &&
+      !widget.inputModel.isViewOnly &&
+      widget.inputModel.keyboardPerm &&
+      widget.inputModel.keyboardInputAllowed;
+
+  bool _atPress(PointerEvent event) {
+    final down = _press;
+    return down != null &&
+        event.pointer == down.pointer &&
+        (event.position - down.position).distance <= kPrecisePointerHitSlop;
+  }
+
+  void _move(PointerMoveEvent event) {
+    if (event.pointer == _press?.pointer &&
+        (event.buttons != kPrimaryMouseButton || !_atPress(event))) {
+      _press = null;
+    }
+    widget.inputModel.onPointMoveImage(event);
+  }
+
+  void _down(PointerDownEvent event) {
+    widget.onPointerDown?.call(event);
+    final forwarded = widget.inputModel.onPointDownImage(event);
+    if (widget.onPrimaryClick == null || event.kind != PointerDeviceKind.mouse) {
+      return;
+    }
+    final previous = _press;
+    final repeated = previous != null &&
+        _single?.isActive == true &&
+        (previous.position - event.position).distance <= kDoubleTapTouchSlop;
+    _single?.cancel();
+    _press = forwarded &&
+            !event.synthesized &&
+            !repeated &&
+            event.buttons == kPrimaryMouseButton &&
+            _canClick
+        ? event
+        : null;
+  }
+
+  void _up(PointerUpEvent event) {
+    widget.onPointerUp?.call(event);
+    final input = widget.inputModel;
+    if (event.kind != PointerDeviceKind.mouse ||
+        event.synthesized ||
+        !_atPress(event) ||
+        !_canClick) {
+      input.onPointUpImage(event);
+      return;
+    }
+    final press = _press;
+    input.onPointUpImage(event, onPrimaryClick: () {
+      if (!mounted || _press != press) return;
+      // Delay only the keyboard probe. Both clicks reach Windows immediately.
+      _single = Timer(kDoubleTapTimeout, () {
+        if (_press == press && _canClick && input == widget.inputModel) {
+          widget.onPrimaryClick!();
+        }
+      });
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final inputModel = widget.inputModel;
     return Listener(
       onPointerHover: inputModel.onPointHoverImage,
-      onPointerDown: (evt) {
-        onPointerDown?.call(evt);
-        inputModel.onPointDownImage(evt);
+      onPointerDown: _down,
+      onPointerUp: _up,
+      onPointerCancel: (event) {
+        if (event.pointer == _press?.pointer) _press = null;
       },
-      onPointerUp: (evt) {
-        onPointerUp?.call(evt);
-        inputModel.onPointUpImage(evt);
-      },
-      onPointerMove: inputModel.onPointMoveImage,
+      onPointerMove:
+          widget.onPrimaryClick == null ? inputModel.onPointMoveImage : _move,
       onPointerSignal: inputModel.onPointerSignalImage,
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,
       onPointerPanZoomUpdate: inputModel.onPointerPanZoomUpdate,
@@ -760,10 +839,10 @@ class RawPointerMouseRegion extends StatelessWidget {
       child: MouseRegion(
         cursor: inputModel.isViewOnly
             ? MouseCursor.defer
-            : (cursor ?? MouseCursor.defer),
-        onEnter: onEnter,
-        onExit: onExit,
-        child: child,
+            : (widget.cursor ?? MouseCursor.defer),
+        onEnter: widget.onEnter,
+        onExit: widget.onExit,
+        child: widget.child,
       ),
     );
   }
