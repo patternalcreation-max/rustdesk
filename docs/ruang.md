@@ -1,0 +1,51 @@
+# Ruang untuk Windows dan iPad
+
+Ruang adalah modifikasi RustDesk untuk bekerja dengan satu atau dua jendela Windows di iPad. Windows mengubah ukuran jendela yang dipilih supaya aplikasinya menata ulang isi. Klien iPad dapat memusatkan tampilan pada area yang sama.
+
+**Seluruh monitor masih dikirim lewat sesi RustDesk.** Jendela lain, notifikasi, dan layar PC bisa terlihat. Menutup atau menyembunyikan panel tidak memutus koneksi. Setiap orang yang diberi kontrol sesi tetap bisa berinteraksi dengan desktop. Pilih hanya perangkat milikmu, gunakan autentikasi RustDesk, dan tutup konten sensitif sebelum menghubungkan perangkat.
+
+## Coba dari Windows
+
+1. Jalankan `rustdesk.exe` dari folder build Windows lengkap. Jangan pindahkan EXE sendirian. Jika versi RustDesk lain sudah terbuka, sesi lama bisa muncul kembali. Akhiri sesi itu secara normal saat aman untuk beralih. Fork ini masih memakai pengaturan RustDesk.
+2. Buka editor dan browser di monitor yang sama. Pilih tombol **Ruang** di bar atas RustDesk. Tekan muat ulang jika jendela baru belum terdaftar.
+3. Pilih editor sebagai A dan browser sebagai B. Untuk satu aplikasi, biarkan pilihan kedua kosong. Untuk awal, coba **iPad 11″** atau **iPad 13″** sesuai perangkat, **Landscape**, **Kiri kanan**, lalu **56% / 44%**. Klik **Terapkan**.
+4. Dari iPad, sambungkan ke PC menggunakan ID dan persetujuan atau autentikasi RustDesk seperti biasa. Gunakan layar tempat kedua aplikasi berada. Untuk uji pertama, [RustDesk resmi di App Store](https://apps.apple.com/id/app/rustdesk-remote-desktop/id1581225015?platform=ipad) bisa dipakai dengan zoom manual. Panel cepat ditampilkan di Windows. Menu Ruang dan baris shortcut khusus iPad tersedia di build fork.
+5. Klik atau sentuh **A** atau **B** untuk memperbesar satu jendela. Jika fokus keyboard belum ikut berpindah, ketuk jendela sebelum mengetik. **A+B** mengembalikan keduanya. **↻** memutar tata letak antara landscape dan portrait. Panah memindahkan panel ke atas atau bawah. **×** hanya menyembunyikan panel. Untuk menampilkannya kembali, buka RustDesk dari taskbar lalu nyalakan **Panel cepat**.
+6. Selesai bekerja, buka kembali RustDesk dan pilih **Pulihkan posisi**, lalu akhiri sesi. Pemulihan memerlukan jendela yang masih ada dan merespons. Jika aplikasi dipaksa berhenti, periksa posisi jendela secara manual.
+
+## Menu klien iPad
+
+Di sesi interaktif dengan Windows, pilih ikon tablet **Ruang**. Jika layar sempit, buka ikon monitor lalu **Ruang**. Tombol memerlukan gambar sesi yang sudah siap, izin input, dan satu monitor aktif.
+
+| Pilihan Windows | Pilihan iPad | Hasil |
+| --- | --- | --- |
+| iPad 11″ atau 13″ | Area kerja Ruang / Ruang workspace | Pilih ukuran yang sama. Resolusi fisik tetap. Orientasi otomatis mengikuti ukuran area iPad. Saat memutar iPad, sentuh ↻ di panel Windows untuk mencocokkan jendelanya. |
+| Monitor | Resolusi adaptif / Adaptive resolution | Windows mengikuti area monitor. Saat ukuran aplikasi iPad berubah, klien meminta resolusi yang didukung monitor. 125% membuat sasaran teks lebih besar, 80% memberi ruang kerja lebih luas. |
+| Apa saja | Tampilan biasa / Standard view | Kembali ke skala bawaan RustDesk. |
+
+Resolusi adaptif bersifat opsional dan dapat memengaruhi pengguna di PC. Pilihan ini memerlukan daftar mode layar atau layar virtual RustDesk IDD yang sudah tersedia. Monitor fisik yang tidak mendukung orientasi tertentu akan tetap memakai mode saat ini. Sebelum memutus koneksi, pilih **Tampilan biasa** lalu tunggu resolusi pulih. Pemulihan otomatis hanya dicoba saat monitor masih sama dan resolusi terakhir masih aktif. RustDesk dapat mengingat pilihan resolusi setelah sesi terputus.
+
+Ketuk ikon **<>** pada toolbar iPad untuk membuka delapan shortcut. Di editor seperti VS Code, gunakan **Ctrl+Shift+P** untuk palet perintah, **Ctrl+P** untuk mencari file, **Ctrl+S** untuk menyimpan, dan **Ctrl+F** untuk mencari teks. Tersedia juga **Ctrl+Z**, **Ctrl+Y**, **Alt+Tab**, dan **Esc**. Perintah mengikuti aplikasi yang aktif. Baris ini memerlukan izin keyboard dan dinonaktifkan saat mode tukar tombol aktif. Sembunyikan toolbar untuk menambah ruang.
+
+## Memasang build pribadi
+
+Workflow [Ruang iPad](../.github/workflows/ruang-ios.yml) membangun IPA arm64 tanpa sertifikat atau profil Apple. File tersebut belum siap dipasang langsung. Untuk perangkat pribadi gunakan signing dengan akun milikmu dan bundle identifier unik agar tidak bentrok dengan aplikasi resmi. Gunakan [panduan Xcode dari Apple](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices) dan [panduan Developer Mode](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) jika diminta. Untuk Windows, [AltStore Classic](https://faq.altstore.io/altstore-classic/how-to-install-altstore-windows) adalah opsi pihak ketiga untuk sideload pribadi yang memerlukan [pembaruan berkala](https://faq.altstore.io/altstore-classic/your-altstore). Jangan mengirim kredensial Apple ke repositori, log, atau chat.
+
+## Batas dan pemeriksaan teknis
+
+- Mode dua aplikasi memerlukan dua jendela biasa yang bisa diubah ukurannya di monitor yang sama. Minimum lebar aplikasi bisa membatasi slider. Coba satu aplikasi jika ukuran ditolak. Perubahan ukuran terjadi di PC asli.
+- Tampilan di klien dan tata letak di host memakai geometri yang sama. Pemilihan aplikasi berlangsung di Windows. Belum ada stream terpisah untuk setiap aplikasi atau sinkronisasi orientasi otomatis antarperangkat.
+- Sesudah menyiapkan SDK dan berkas bridge yang sesuai dengan build RustDesk, jalankan `flutter test --no-pub test/adaptive_display_test.dart test/ruang_keys_test.dart test/ruang_workspace_test.dart` dari direktori `flutter`. Uji unit Windows untuk tata letak berada di `src/platform/windows/ruang*.rs`.
+- Uji manual yang disarankan mencakup fokus A/B, split horizontal dan vertikal, buka/tutup keyboard layar, putar perangkat, ubah ukuran jendela iPad, sembunyikan panel, gunakan tampilan biasa, lalu pulihkan posisi. Bandingkan dengan sesi tanpa Ruang aktif.
+
+### Jalur lama yang perlu diuji ulang
+
+| Berkas lama | Alasan perubahan dan cakupan |
+| --- | --- |
+| `src/platform/windows.rs` | Memuat modul tata letak lokal khusus Windows agar Flutter bisa memilih dan mengembalikan posisi jendela. |
+| `flutter/lib/desktop/pages/desktop_tab_page.dart` | Menempatkan tombol Ruang di samping pengaturan jendela utama pada Windows yang mendukung sesi masuk. |
+| `flutter/windows/runner/flutter_window.h` dan `flutter_window.cpp` | Mengikat panel cepat ke siklus hidup mesin Flutter agar tetap bisa disentuh saat jendela utama diminimalkan. Popup hanya muncul ketika dua aplikasi dan panel dipilih. |
+| `flutter/lib/mobile/pages/remote_page.dart` | Mengukur area setelah safe area dan toolbar, membuka kontrol Ruang, membatalkan mode saat monitor atau hak input berubah, serta mengirim shortcut melalui API sesi yang ada. |
+| `flutter/lib/models/model.dart` | Menjaga skala gambar dan koordinat input menggunakan transformasi yang sama. Membatasi pergeseran otomatis oleh mouse dan gestur satu jari saat area Ruang terpusat. Tanpa area aktif, perhitungan RustDesk lama tetap dipakai. |
+
+Transport, protokol, autentikasi, serta izin koneksi RustDesk tetap menggunakan implementasi hulu. Lihat [lisensi proyek](../LICENCE) untuk ketentuan distribusi.

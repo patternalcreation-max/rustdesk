@@ -89,11 +89,15 @@ impl Workspace {
             0 | 1 => session.focus(focus as _, w, h)?,
             _ => return Err("Panel tidak tersedia.".into()),
         };
-        self.bounds = Some(bounds);
-        Ok(json!({
+        let mut result = json!({
             "x": area.x, "y": area.y, "w": area.w, "h": area.h,
             "vw": viewport.w, "vh": viewport.h
-        }))
+        });
+        if mode == 2 && focus >= 0 {
+            result["keyboard"] = Value::Bool(session.request_keyboard_focus(focus as _)?);
+        }
+        self.bounds = Some(bounds);
+        Ok(result)
     }
 
     fn call(&mut self, mode: i32, a: i32, b: i32, c: i32, d: i32) -> Result<Value, String> {

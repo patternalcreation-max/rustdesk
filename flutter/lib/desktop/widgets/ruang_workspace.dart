@@ -169,7 +169,9 @@ class _RuangWorkspaceState extends State<RuangWorkspace> with WindowListener {
               as Map?;
       if (area == null) return;
       setState(() {
-        _error = null;
+        _error = area['keyboard'] == false
+            ? 'Ketuk aplikasi yang diperbesar sebelum mengetik.'
+            : null;
         _area = '${area['w']} × ${area['h']} px';
         if (!follow) _focus = focus;
       });

@@ -190,6 +190,8 @@ impl Limits {
 extern "system" {
     fn EnumWindows(callback: unsafe extern "system" fn(isize, isize) -> i32, data: isize) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn GetForegroundWindow() -> isize;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
     fn GetWindowTextW(hwnd: isize, text: *mut u16, limit: i32) -> i32;
@@ -602,6 +604,27 @@ impl Session {
             window.bring_forward()?;
         }
         Ok(())
+    }
+
+    /// A manual A/B tap can move keyboard focus between the selected apps.
+    /// Never divert typing from an unrelated foreground application.
+    pub fn request_keyboard_focus(&self, index: usize) -> Result<bool, String> {
+        let target = self.windows.get(index).ok_or(UNAVAILABLE)?;
+        target.check()?;
+        let current = unsafe { GetForegroundWindow() };
+        if current == target.hwnd {
+            return Ok(true);
+        }
+        if !self.windows.iter().any(|w| w.hwnd == current) {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(current, &mut pid) };
+            if pid != process::id() {
+                return Ok(false);
+            }
+        }
+        // Respect Windows' foreground activation policy. A refused request
+        // leaves the layout intact and the user can click the app directly.
+        Ok(unsafe { SetForegroundWindow(target.hwnd) } != 0)
     }
 
     pub fn restore(&mut self) -> Result<(), String> {
