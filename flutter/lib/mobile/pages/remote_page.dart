@@ -35,6 +35,7 @@ import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../../models/tablet_viewport.dart' show RuangView;
 import '../widgets/ruang_link.dart';
+import '../widgets/ruang_app_fit.dart';
 import '../widgets/ruang_edge.dart';
 import '../widgets/ruang_keyboard_input.dart';
 import '../widgets/ruang_materials.dart';
@@ -170,6 +171,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   String _edgePosition = '';
   List<RuangChord> _favorites = [];
   late final RuangLink _link;
+  late final RuangAppFit _appFit;
   late final RuangNavigation _nav;
   late final RuangTyping _typing;
   late final RuangMaterials _materials;
@@ -804,7 +806,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ? Orientation.landscape
             : Orientation.portrait;
         if (windows && !keyboard && area.isFinite && !area.isEmpty) {
-          if (_room) _onTabletOrientation(orientation);
+          if (_room) {
+            _onTabletOrientation(orientation);
+            if (fullscreen) _appFit.observe(area);
+          }
           final canvas = gFFI.canvasModel;
           if (area != canvas.mobileCanvasSize) {
             canvas.mobileCanvasSize = area;

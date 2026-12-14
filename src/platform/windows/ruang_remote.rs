@@ -71,6 +71,17 @@ enum Request {
         id: u64,
         token: String,
     },
+    Foreground {
+        id: u64,
+    },
+    Adapt {
+        id: u64,
+        token: String,
+        width: u32,
+        height: u32,
+        #[serde(default, rename = "activeOnly")]
+        active_only: bool,
+    },
     Insert {
         id: u64,
         token: String,
@@ -97,11 +108,25 @@ impl Request {
         }
         let valid = |token: &str| uuid::Uuid::parse_str(token).is_ok();
         let allowed = match &request {
-            Self::Focus { field: None, .. } | Self::Windows { .. } => true,
+            Self::Focus { field: None, .. } | Self::Windows { .. } | Self::Foreground { .. } => {
+                true
+            }
             Self::Focus {
                 field: Some(token), ..
             }
             | Self::Activate { token, .. } => valid(token),
+            Self::Adapt {
+                token,
+                width,
+                height,
+                ..
+            } => {
+                valid(token)
+                    && (160..=8192).contains(width)
+                    && (160..=8192).contains(height)
+                    && *width <= 5 * height
+                    && *height <= 5 * width
+            }
             Self::Insert {
                 token, field, text, ..
             } => {
@@ -133,6 +158,8 @@ impl Request {
             Self::Focus { id, .. } => ("focus", *id),
             Self::Windows { id } => ("windows", *id),
             Self::Activate { id, .. } => ("activate", *id),
+            Self::Foreground { id } => ("foreground", *id),
+            Self::Adapt { id, .. } => ("adapt", *id),
             Self::Insert { id, .. } => ("insert", *id),
             Self::Arrange { id, .. } => ("arrange", *id),
         }
@@ -252,6 +279,14 @@ impl Worker {
                         }
                         Request::Windows { .. } => shelf.list(),
                         Request::Activate { token, .. } => shelf.activate(token, &current),
+                        Request::Foreground { .. } => shelf.foreground(),
+                        Request::Adapt {
+                            token,
+                            width,
+                            height,
+                            active_only,
+                            ..
+                        } => shelf.adapt(token, *width, *height, *active_only, &current),
                         Request::Insert {
                             token, field, text, ..
                         } => focus.insert(&mut shelf, token, field, text, &current, || {
@@ -339,7 +374,10 @@ impl Host {
         } else {
             0
         };
-        worker.gate.focus.store(focus, Ordering::Release);
+        // A read-only poll must not invalidate the click currently being probed.
+        if !matches!(request, Request::Foreground { .. }) {
+            worker.gate.focus.store(focus, Ordering::Release);
+        }
         worker.gate.clipboard.store(clipboard, Ordering::Release);
         // Bound markers even if RustDesk's ordinary input queue is backed up.
         if Arc::strong_count(&worker.sender) > QUEUE_LIMIT {
@@ -403,6 +441,38 @@ mod tests {
     }
 
     #[test]
+    fn ruang_adapt_requires_verified_shape_and_strict_request_fields() {
+        let mut request = json!({
+            "op":"adapt", "id":2, "token":"fb33dd19-b99c-4279-9b05-8443d7db8994",
+            "width":1210, "height":834
+        });
+        assert!(Request::parse(&request.to_string(), 1).is_some());
+        request["activeOnly"] = json!(true);
+        assert!(matches!(
+            Request::parse(&request.to_string(), 1),
+            Some(Request::Adapt {
+                active_only: true,
+                ..
+            })
+        ));
+        for (key, value) in [
+            ("width", json!(0)),
+            ("width", json!(8193)),
+            ("height", json!(160)),
+            ("height", json!(834.1)),
+            ("token", json!("fake")),
+            ("hwnd", json!(123)),
+            ("activeOnly", json!("true")),
+        ] {
+            let mut malformed = request.clone();
+            malformed[key] = value;
+            assert!(Request::parse(&malformed.to_string(), 1).is_none());
+        }
+        assert!(Request::parse(r#"{"op":"foreground","id":2}"#, 1).is_some());
+        assert!(Request::parse(r#"{"op":"foreground","id":2,"token":"other"}"#, 1).is_none());
+    }
+
+    #[test]
     fn ruang_b2_latest_click_only_and_revocation_cancels_queued_work() {
         let mut a = Host::default();
         let mut b = Host::default();
@@ -417,6 +487,10 @@ mod tests {
             .unwrap();
         let gate = a.worker.as_ref().unwrap().gate.clone();
         assert!(!gate.valid(&first.job));
+        assert!(gate.valid(&second.job));
+        let _poll = a
+            .request(r#"{"op":"foreground","id":3}"#, false, |_, _| false)
+            .unwrap();
         assert!(gate.valid(&second.job));
         a.revoke();
         assert!(!gate.valid(&second.job));

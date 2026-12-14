@@ -307,6 +307,124 @@ impl Shelf {
         .ok()
     }
 
+    fn can_adapt(&self, workspace: &Workspace) -> bool {
+        workspace.allow_remote
+            && workspace.active.is_none()
+            && !workspace
+                .remote
+                .as_ref()
+                .is_some_and(|pair| pair.owner != self.owner || pair.viewport.is_none())
+    }
+
+    pub(crate) fn foreground(&mut self) -> Option<Value> {
+        physical(|| {
+            let guard = DESKTOP.try_lock().map_err(|_| String::new())?;
+            let workspace = guard
+                .as_ref()
+                .filter(|w| self.can_adapt(w))
+                .ok_or_else(String::new)?;
+            let hwnd = unsafe { GetForegroundWindow() };
+            let pin = Pin::inspect(hwnd).ok_or_else(String::new)?;
+            let rect = bounds(hwnd).ok_or_else(String::new)?;
+            let mut data = area(rect);
+            data["adapted"] = Value::Bool(false);
+            if let Some(pair) = workspace.remote.as_ref().and_then(|p| p.find(hwnd)) {
+                if pair.pins[0] != pin || pair.applied.first() != Some(&rect) {
+                    data["overridden"] = Value::Bool(true);
+                } else if let Some((width, height)) = pair.viewport {
+                    data["adapted"] = Value::Bool(true);
+                    data["width"] = Value::from(width);
+                    data["height"] = Value::from(height);
+                }
+            }
+            if unsafe { GetForegroundWindow() } != hwnd {
+                return Err(String::new());
+            }
+            data["token"] = Value::from(self.remember(pin));
+            Ok(data)
+        })
+        .ok()
+    }
+
+    pub(crate) fn adapt(
+        &self,
+        token: &str,
+        width: u32,
+        height: u32,
+        active_only: bool,
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        physical(|| {
+            let mut guard = DESKTOP.try_lock().map_err(|_| String::new())?;
+            let workspace = guard
+                .as_mut()
+                .filter(|w| self.can_adapt(w))
+                .ok_or_else(String::new)?;
+            let pin = self.resolve(token).ok_or_else(String::new)?;
+            let hwnd = pin.hwnd;
+            let active = || current() && unsafe { GetForegroundWindow() } == hwnd;
+            if !current() || active_only && !active() {
+                return Err(String::new());
+            }
+            if let Some(pair) = workspace.remote.as_ref() {
+                let previous = pair.find(hwnd);
+                let unchanged = previous.is_some_and(|p| {
+                    p.pins[0] == pin && bounds(hwnd).as_ref() == p.applied.first()
+                });
+                if active_only {
+                    // A local move is authoritative until an explicit selection.
+                    if previous.is_some() && !unchanged
+                        || previous.is_none() && pair.deferred.len() + 1 >= MAX_CARDS
+                    {
+                        return Err(String::new());
+                    }
+                } else if !unchanged || pair.pins[0].hwnd != hwnd {
+                    Self::restore_owned(workspace, self.owner)?;
+                }
+            }
+            if !active_only {
+                self.activate(token, current).ok_or_else(String::new)?;
+            }
+            if !active() || !pin.current() {
+                return Err(String::new());
+            }
+            let mut pair = Pair::new(self.owner, vec![pin])?;
+            // Fit *inside* the work area. Cropping a full-screen fit to the taskbar
+            // would change the requested ratio and leave strips on the iPad.
+            let target = pair.session.work_area()?.fit(width, height)?;
+            let window = &mut pair.session.windows[0];
+            window.limits()?.check(target)?;
+            if !active() || !pair.pins[0].current() {
+                return Err(String::new());
+            }
+            let actual = window.place(target)?;
+            pair.applied.push(actual);
+            if !active() || !pair.pins[0].current() || bounds(hwnd) != Some(actual) {
+                return Err(String::new());
+            }
+            pair.viewport = Some((width, height));
+            if let Some(mut previous) = workspace.remote.take() {
+                let deferred = mem::take(&mut previous.deferred);
+                for mut old in std::iter::once(previous).chain(deferred) {
+                    let window = &mut old.session.windows[0];
+                    if old.pins == pair.pins {
+                        // Rotation must preserve the very first desktop placement.
+                        pair.session.windows[0].original = window.original;
+                        window.changed = false;
+                    } else if window.original.show == 3 {
+                        // SW_SHOWMAXIMIZED would steal focus after an Alt+Tab.
+                        // Retain until explicit selection, reset or disconnect.
+                        pair.deferred.push(old);
+                    }
+                    // Drop restores a normal window with SW_SHOWNOACTIVATE.
+                }
+            }
+            workspace.remote = Some(pair);
+            Ok(area(actual))
+        })
+        .ok()
+    }
+
     pub(crate) fn arrange(
         &self,
         tokens: &[String],
@@ -342,7 +460,7 @@ impl Shelf {
             if workspace
                 .remote
                 .as_ref()
-                .is_some_and(|pair| pair.pins != pins)
+                .is_some_and(|pair| pair.pins != pins || pair.viewport.is_some())
             {
                 Self::restore_owned(workspace, self.owner)?;
             }
@@ -351,6 +469,7 @@ impl Shelf {
                 None => Pair::new(self.owner, pins)?,
             };
             let result = pair.apply(share, stacked, focus, current)?;
+            pair.viewport = None;
             workspace.remote = Some(pair);
             Ok(area(result))
         })
@@ -382,6 +501,8 @@ pub(crate) struct Pair {
     pins: Vec<Pin>,
     session: Session,
     applied: Vec<Rect>,
+    viewport: Option<(u32, u32)>,
+    deferred: Vec<Pair>,
 }
 
 impl Pair {
@@ -398,7 +519,15 @@ impl Pair {
             pins,
             session: Session { windows },
             applied: Vec::new(),
+            viewport: None,
+            deferred: Vec::new(),
         })
+    }
+
+    fn find(&self, hwnd: isize) -> Option<&Pair> {
+        std::iter::once(self)
+            .chain(&self.deferred)
+            .find(|pair| pair.pins[0].hwnd == hwnd)
     }
 
     fn apply(
@@ -443,6 +572,12 @@ impl Pair {
 
     pub(crate) fn restore(&mut self) -> Result<(), String> {
         physical(|| {
+            let mut result = Ok(());
+            for mut deferred in self.deferred.drain(..) {
+                if let Err(error) = deferred.restore() {
+                    result = Err(error);
+                }
+            }
             for (i, (win, pin)) in self.session.windows.iter_mut().zip(&self.pins).enumerate() {
                 // A local move, changed owner or changed monitor releases this window.
                 if !pin.current()
@@ -454,7 +589,7 @@ impl Pair {
                     win.changed = false;
                 }
             }
-            self.session.restore()
+            self.session.restore().and(result)
         })
     }
 }
@@ -506,6 +641,23 @@ mod tests {
         a.cards[0].issued -= TOKEN_TTL;
         assert!(a.resolve(&token).is_none());
         assert_ne!(token, a.remember(pin(0, 1)));
+    }
+
+    #[test]
+    fn ruang_adapt_preserves_viewport_ratio_after_excluding_the_taskbar() {
+        let work = Rect {
+            x: -2560,
+            y: 48,
+            w: 2560,
+            h: 1392,
+        };
+        for (width, height) in [(1210, 834), (834, 1210), (1440, 512)] {
+            let rect = work.fit(width, height).unwrap();
+            assert!(rect.x >= work.x && rect.right() <= work.right());
+            assert!(rect.y >= work.y && rect.bottom() <= work.bottom());
+            assert!(rect.h == work.h || rect.w == work.w);
+            assert!((rect.w * height).abs_diff(rect.h * width) <= width.max(height) / 2);
+        }
     }
 
     #[test]

@@ -2363,13 +2363,29 @@ class CanvasModel with ChangeNotifier {
   bool get tabletFullscreen => _tabletViewport?.fullscreen ?? false;
   bool _workspaceAnchored = false;
   ({RuangView view, bool wholeDesktop})? _ruangView;
+  double _ruangWindowScale = 0;
 
   RuangCanvas? get ruangCanvas {
     final rect = parent.target?.ffiModel.rect;
     if (rect == null) return null;
     final canvas =
-        RuangCanvas(getSize(), rect.size, fullscreen: tabletFullscreen);
+        RuangCanvas(getSize(), rect.size, fullscreen: tabletFullscreen,
+            windowScale: _ruangWindowScale);
     return canvas.valid ? canvas : null;
+  }
+
+  void fitRuangWindow(Rect window) {
+    final screen = parent.target?.ffiModel.rect;
+    final canvas = ruangCanvas;
+    if (screen == null || canvas == null || !window.isFinite ||
+        window.isEmpty || !screen.overlaps(window)) return;
+    final center = window.center - screen.topLeft;
+    _ruangWindowScale = min(canvas.area.width / window.width,
+        canvas.area.height / window.height).clamp(0.0, 5.0).toDouble();
+    applyRuangView((
+      center: Offset(center.dx / screen.width, center.dy / screen.height),
+      zoom: _ruangWindowScale / canvas.fit,
+    ));
   }
 
   void applyRuangView(RuangView view,
@@ -2390,6 +2406,7 @@ class CanvasModel with ChangeNotifier {
   }
 
   void clearRuangView() {
+    _ruangWindowScale = 0;
     ruangCaret = null;
     _ruangView = null;
     _timerMobileFocusCanvasCursor?.cancel();
@@ -2970,6 +2987,7 @@ class CanvasModel with ChangeNotifier {
 
   // For reset canvas to the last view style
   reset() {
+    _ruangWindowScale = 0;
     _ruangView = null;
     if (_fitTabletViewport()) return;
     _scale = _lastViewStyle.scale;
@@ -2983,6 +3001,7 @@ class CanvasModel with ChangeNotifier {
   }
 
   clear() {
+    _ruangWindowScale = 0;
     _ruangView = null;
     ruangCaret = null;
     _tabletViewport = null;

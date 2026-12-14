@@ -48,8 +48,8 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
     } else {
         return;
     };
-    // Text focus, window cards, targeted insertion and locally authorized layout.
-    map.insert("ruang_caps_v1".into(), Value::from(1 | 2 | 8 | 64));
+    // Text focus, window cards, targeted insertion, layout and adaptive windows.
+    map.insert("ruang_caps_v1".into(), Value::from(1 | 2 | 8 | 64 | 128));
     *additions = Value::Object(map).to_string();
 }
 
@@ -251,7 +251,7 @@ mod tests {
         let mut data = r#"{"idd_impl":"legacy"}"#.to_owned();
         attach_layout(&mut data, 2);
         let info: Value = serde_json::from_str(&data).unwrap();
-        assert_eq!(info["ruang_caps_v1"], 75);
+        assert_eq!(info["ruang_caps_v1"], 203);
         assert_eq!(info["idd_impl"], "legacy");
         let mut w = Workspace::default();
         for (op, expected) in [(2, false), (1, true), (2, true), (0, false)] {

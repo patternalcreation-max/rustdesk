@@ -90,6 +90,7 @@ class RuangNavigation extends ChangeNotifier {
   int? _edge;
   bool _mapHint = false;
   bool get pending => _target != null;
+  bool get showingApps => _panel == _Panel.apps;
   bool get blocked => pending || _panel != _Panel.desktop || _peek != null;
   bool get canSwitch {
     if (_disposed || _ffi.closed) return false;

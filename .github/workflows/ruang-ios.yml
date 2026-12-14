@@ -21,6 +21,7 @@ on:
       - 'flutter/test/ruang_fullscreen_test.dart'
       - 'flutter/test/ruang_controls_test.dart'
       - 'flutter/test/ruang_canvas78_test.dart'
+      - 'flutter/test/ruang_app_fit_test.dart'
       - 'flutter/test/ruang_material_test.dart'
       - 'flutter/test/ruang_navigation_test.dart'
       - 'flutter/test/ruang_quality_test.dart'
@@ -106,6 +107,7 @@ jobs:
           test/ruang_fullscreen_test.dart
           test/ruang_controls_test.dart test/ruang_typing_test.dart
           test/ruang_canvas78_test.dart
+          test/ruang_app_fit_test.dart
           test/ruang_navigation_test.dart test/ruang_quality_test.dart
           test/ruang_material_test.dart test/ruang_workspace_test.dart
       - name: Build the RustDesk core
@@ -118,7 +120,7 @@ jobs:
             pixels=$(sips -g pixelWidth "$icon" | awk '/pixelWidth:/ {print $2}')
             sips -z "$pixels" "$pixels" ios/Ruang.png --out "$icon"
           done
-          flutter build ios --release --no-codesign --no-pub --build-number=78
+          flutter build ios --release --no-codesign --no-pub --build-number=79
           test -x build/ios/iphoneos/Runner.app/Runner
           lipo build/ios/iphoneos/Runner.app/Runner -verify_arch arm64
           mkdir Payload

@@ -11,13 +11,15 @@ class RuangOverview extends StatelessWidget {
     required this.navigation,
     this.loadApps,
     this.activateApp,
+    this.fitAvailable = false,
     this.onLayout,
     this.onAltTab,
   });
 
   final RuangNavigation navigation;
   final Future<List<RuangApp>> Function()? loadApps;
-  final Future<int?> Function(String token)? activateApp;
+  final bool fitAvailable;
+  final Future<int?> Function(String token, {int? display})? activateApp;
   final VoidCallback? onLayout, onAltTab;
 
   @override
@@ -82,6 +84,13 @@ class RuangOverview extends StatelessWidget {
                         if (!apps)
                           _action(Icons.apps_rounded,
                               dockLabel('Apps', 'Aplikasi'), nav.openApps),
+                        if (apps && fitAvailable && onLayout != null)
+                          IconButton(
+                            tooltip: dockLabel('Window size', 'Ukuran jendela'),
+                            color: _violet,
+                            icon: const Icon(Icons.fit_screen_rounded),
+                            onPressed: () => _exit(onLayout!),
+                          ),
                         if (apps)
                           IconButton(
                             tooltip: dockLabel('Close', 'Tutup'),
@@ -383,7 +392,7 @@ class _RuangWindowShelfState extends State<_RuangWindowShelf> {
     setState(() => _busy = true);
     int? target;
     try {
-      target = await ui.activateApp!(app.token);
+      target = await ui.activateApp!(app.token, display: app.display);
     } on Exception {
       target = null;
     }

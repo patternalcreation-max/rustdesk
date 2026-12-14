@@ -31,6 +31,8 @@ class RuangLink {
       'windows': 2,
       'activate': 2,
       'arrange': 64,
+      'adapt': 128 | 64,
+      'foreground': 128 | 64,
       'insert': 8,
     };
     final mask = masks[op];

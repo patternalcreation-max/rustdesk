@@ -21,7 +21,8 @@ extension _RuangSession on _RemotePageState {
       !inputModel.isViewCamera &&
       inputModel.keyboardPerm &&
       inputModel.keyboardInputAllowed;
-  bool get _roomBlocked => _room && (_localBusy || _nav.blocked || !_ready);
+  bool get _roomBlocked =>
+      _room && (_localBusy || _nav.blocked || _appFit.busy || !_ready);
   int get _caps {
     final value = gFFI.ffiModel.pi.platformAdditions['ruang_caps_v1'];
     return value is int && value >= 0 ? value : 0;
@@ -63,6 +64,38 @@ extension _RuangSession on _RemotePageState {
       send: (msg) => bind.sessionSendPointer(sessionId: sessionId, msg: msg),
     );
     gFFI.ffiModel.onRuangEvent = _link.accept;
+    _appFit = RuangAppFit(
+      _link,
+      ready: () =>
+          _room &&
+          _allowed &&
+          !_roomBlocked &&
+          !_showEdit &&
+          !_showBar.value &&
+          !_showGestureHelp &&
+          !isSpecialHoldDragActive &&
+          !gFFI.chatModel.inputNode.hasFocus &&
+          gFFI.chatModel.chatWindowOverlayEntry == null &&
+          !gFFI.dialogManager.existing(_RuangOverlay.tag) &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          _adaptive.mode != FitMode.resolution &&
+          View.of(context).viewInsets.bottom == 0,
+      visible: (rect) => _display(rect) == gFFI.ffiModel.pi.currentDisplay,
+      present: _showFittedWindow,
+      onFailure: _fitUnavailable,
+    );
+    final saved = bind.mainGetPeerFlutterOptionSync(
+      id: widget.id,
+      k: RuangAppFit.option,
+    );
+    _appFit.setMode(
+      RuangFitMode.values.firstWhere(
+        (item) => item.name == saved,
+        orElse: () => RuangFitMode.desktop,
+      ),
+    );
+    final initialArea = gFFI.canvasModel.mobileCanvasSize;
+    if (initialArea != null) _appFit.observe(initialArea);
     _quality = RuangQuality(gFFI);
     _typing = RuangTyping(
       _link,
@@ -158,6 +191,7 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _roomLifecycle(AppLifecycleState state) {
+    _appFit.pause(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) return;
     _timer?.cancel();
     _typing.dismiss();
@@ -184,6 +218,7 @@ extension _RuangSession on _RemotePageState {
     _iosKeyboardWorkaroundTimer?.cancel();
     gFFI.ffiModel.onRuangEvent = null;
     _typing.cancel(clear: true);
+    _appFit.dispose();
     _link.dispose();
     _materials.dispose();
     _quality.dispose();
@@ -320,7 +355,8 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _chord(RuangChord key) {
-    if (!_room || !_allowed || _localBusy || _nav.pending) return;
+    if (!_room || !_allowed || _localBusy || _nav.pending || _appFit.busy)
+      return;
     if (_nav.blocked) _nav.close();
     _typing.cancel();
     gFFI.canvasModel.ruangCaret = null;
@@ -403,7 +439,7 @@ extension _RuangSession on _RemotePageState {
   Widget _withRoom(Widget child) {
     if (!_room) return child;
     return ListenableBuilder(
-      listenable: _nav,
+      listenable: Listenable.merge([_nav, _appFit]),
       child: child,
       builder: (context, body) {
         final blocked = _roomBlocked;
@@ -429,7 +465,12 @@ extension _RuangSession on _RemotePageState {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  body!,
+                  Listener(
+                    onPointerDown: (e) => _appFit.touch(e.pointer, true),
+                    onPointerUp: (e) => _appFit.touch(e.pointer, false),
+                    onPointerCancel: (e) => _appFit.touch(e.pointer, false),
+                    child: body!,
+                  ),
                   RuangKeyboardInput(
                     editor: _roomEditor,
                     controller: _textController,
@@ -470,6 +511,7 @@ extension _RuangSession on _RemotePageState {
                 navigation: _nav,
                 loadApps: apps ? _loadApps : null,
                 activateApp: apps ? _activateApp : null,
+                fitAvailable: _appFit.supported,
                 onAltTab: _allowed ? () => _chord(RuangChord.switchApp) : null,
                 onLayout: layout ? () => _modal(_layout) : null,
               ),
@@ -510,8 +552,85 @@ extension _RuangSession on _RemotePageState {
 
   Future<List<RuangApp>> _loadApps() async =>
       _apps(await _link.request('windows'));
-  Future<int?> _activateApp(String token) async {
+  void _fitUnavailable() {
+    showToast(
+      dockLabel(
+        'Could not fit window. Check the PC layout permission or choose another window.',
+        'Jendela belum bisa disesuaikan. Cek izin tata letak di PC atau pilih jendela lain.',
+      ),
+    );
+  }
+
+  void _showFittedWindow(Rect rect) {
+    _glide.stop();
+    _nav.stopMomentum();
+    _typing.cancel();
+    gFFI.canvasModel.ruangCaret = null;
+    gFFI.canvasModel.fitRuangWindow(rect);
+  }
+
+  Future<int?> _activateApp(String token, {int? display}) async {
     final epoch = _nav.inputEpoch;
+    if (_appFit.enabled) {
+      final generation = _link.epoch;
+      final current = gFFI.ffiModel.pi.currentDisplay;
+      final fromShelf = _nav.showingApps;
+      bool valid() =>
+          _room &&
+          _allowed &&
+          generation == _link.epoch &&
+          epoch == _nav.inputEpoch &&
+          (!fromShelf || _nav.showingApps);
+      if (display != null && display != current) {
+        if (!_nav.canSwitch) return null;
+        if (!_follow) {
+          final accepted = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text(dockLabel('Switch monitor?', 'Pindah monitor?')),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text(dockLabel('Cancel', 'Batal')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(
+                    dockLabel(
+                      'View and activate on M${display + 1}',
+                      'Lihat dan aktifkan di M${display + 1}',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+          if (!valid() || accepted != true) return null;
+        }
+      }
+      final rect = await _appFit.fit(token);
+      if (!valid()) return null;
+      final target = _display(rect);
+      if (rect == null ||
+          target == null ||
+          (display != null && target != display)) {
+        _fitUnavailable();
+        return null;
+      }
+      if (target == current) {
+        _showFittedWindow(rect);
+      } else {
+        _afterPresentation = (index) {
+          if (index == target &&
+              _room &&
+              generation == _link.epoch &&
+              _allowed) {
+            _showFittedWindow(rect);
+          }
+        };
+      }
+      return target;
+    }
     final response = await _link.request('activate', {'token': token});
     if (response == null || !_room || !_allowed || epoch != _nav.inputEpoch)
       return null;
@@ -527,7 +646,7 @@ extension _RuangSession on _RemotePageState {
       return;
     _suspendNavigation();
     final generation = _link.epoch;
-    final target = await _activateApp(previous.token!);
+    final target = await _activateApp(previous.token!, display: spot.index);
     if (!_room || !_allowed || _roomBlocked || generation != _link.epoch)
       return;
     if (target == null ||
@@ -545,7 +664,7 @@ extension _RuangSession on _RemotePageState {
       }
       if (!_room || !_allowed || _roomBlocked || generation != _link.epoch)
         return;
-      gFFI.canvasModel.applyRuangView(spot.view);
+      if (!_appFit.enabled) gFFI.canvasModel.applyRuangView(spot.view);
       _typing.current = previous;
       gFFI.canvasModel.ruangCaret = previous.rect;
       _roomUpdate();
@@ -554,7 +673,11 @@ extension _RuangSession on _RemotePageState {
     if (target == gFFI.ffiModel.pi.currentDisplay) {
       await restore(target);
     } else {
-      _afterPresentation = restore;
+      final fit = _appFit.enabled ? _afterPresentation : null;
+      _afterPresentation = (index) {
+        fit?.call(index);
+        unawaited(restore(index));
+      };
       _nav.switchTo(target);
     }
   }
@@ -644,6 +767,66 @@ extension _RuangSession on _RemotePageState {
   Future<void> _layout(BuildContext page) async {
     final reply = await _link.request('windows');
     if (!_room || !_allowed || !page.mounted) return;
+    if (_appFit.supported) {
+      if (reply == null) {
+        _fitUnavailable();
+        return;
+      }
+      final choice = await showDialog<String>(
+        context: page,
+        builder: (_) => RuangFitPicker(
+          mode: _appFit.mode,
+          allowed: reply['layoutAllowed'] == true,
+        ),
+      );
+      if (choice == null || !_room || !page.mounted || !_appFit.supported)
+        return;
+      final classic = choice == 'layout';
+      final mode = RuangFitMode.values.firstWhere(
+        (item) => item.name == choice,
+        orElse: () => RuangFitMode.desktop,
+      );
+      if (mode != RuangFitMode.desktop &&
+          _adaptive.mode == FitMode.resolution) {
+        showToast(
+          dockLabel(
+            'Turn off adaptive monitor resolution first.',
+            'Matikan resolusi adaptif monitor lebih dulu.',
+          ),
+        );
+        return;
+      }
+      if ((!classic || _appFit.enabled) &&
+          reply['arranged'] == true &&
+          (mode == RuangFitMode.desktop || _pairs.isNotEmpty)) {
+        final restored = await _link.request('arrange', {'tokens': <String>[]});
+        if (!_room || !page.mounted || !_appFit.supported) return;
+        if (restored == null) {
+          _fitUnavailable();
+          return;
+        }
+        _pairs.clear();
+        _rotatePair = false;
+        reply['arranged'] = false;
+      }
+      _appFit.setMode(mode);
+      bind.mainSetPeerFlutterOptionSync(
+        id: widget.id,
+        k: RuangAppFit.option,
+        v: mode.name,
+      );
+      if (mode == RuangFitMode.desktop && !classic) _nav.fill();
+      if (choice == RuangFitMode.adaptive.name) _nav.openApps();
+      if (mode == RuangFitMode.automatic) {
+        showToast(
+          dockLabel(
+            'Automatic · follows the active window on this monitor',
+            'Otomatis · mengikuti jendela aktif di monitor ini',
+          ),
+        );
+      }
+      if (!classic) return;
+    }
     final apps = _apps(reply);
     final l = dockLabel;
     final restore = reply?['arranged'] == true;

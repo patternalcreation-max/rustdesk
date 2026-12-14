@@ -89,6 +89,18 @@ class _Session extends Fake implements FFI {
 void main() {
   const canvas = RuangCanvas(Size(1210, 834), Size(2560, 1440));
 
+  test('An adapted portrait window fills an iPad even above 1.5x', () {
+    final session = _Session();
+    final canvas = session.canvasModel..mobileCanvasSize = const Size(834, 1210);
+    const r = Rect.fromLTWH(1080, 50, 400, 580);
+    canvas.fitRuangWindow(r);
+    expect(canvas.scale * r.width, closeTo(834, 1));
+    expect(canvas.scale * r.height, closeTo(1210, 1));
+    expect(canvas.x + r.left * canvas.scale, closeTo(0, 1));
+    canvas.clearRuangView();
+    expect(canvas.ruangCanvas!.boundScale(3), 1.5);
+  });
+
   test('A3 pan_900_minus2000_skala1', () {
     expect(canvas.settle(1, const Offset(900, -2000)), const Offset(0, -606));
     final centered = canvas.settle(canvas.fit, const Offset(50, 100));
@@ -155,7 +167,7 @@ void main() {
         loadApps: () async => [
           const RuangApp(token: 'expired', label: 'Chrome 1', display: 1),
         ],
-        activateApp: (_) async => null,
+        activateApp: (_, {int? display}) async => null,
       )),
     ])));
   }
