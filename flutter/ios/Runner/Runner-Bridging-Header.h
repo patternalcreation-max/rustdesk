@@ -6,7 +6,7 @@
 // Flutter 3.24 applies keyboardAppearance when attaching an editor. Update
 // the optional UIKit trait in place so a style change keeps the same client.
 static inline BOOL RuangRefreshKeyboard(UIView *view, UIKeyboardAppearance appearance) {
-    if (view.isFirstResponder && [view conformsToProtocol:@protocol(UITextInput)] &&
+    if (view.isFirstResponder &&
         [view respondsToSelector:@selector(keyboardAppearance)] &&
         [view respondsToSelector:@selector(setKeyboardAppearance:)]) {
         UIView<UITextInputTraits> *input = (UIView<UITextInputTraits> *)view;
