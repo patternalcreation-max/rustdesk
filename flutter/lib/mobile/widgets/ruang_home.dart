@@ -348,6 +348,7 @@ class RuangIdField extends StatelessWidget {
       borderSide: BorderSide(color: dark ? Colors.white12 : Colors.black12),
     );
     return TextField(
+      keyboardAppearance: MediaQuery.platformBrightnessOf(context),
       controller: controller,
       focusNode: focusNode,
       onChanged: onChanged,

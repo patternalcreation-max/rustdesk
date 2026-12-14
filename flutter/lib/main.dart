@@ -429,8 +429,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.window.onPlatformBrightnessChanged = () {
       final userPreference = MyTheme.getThemeModePreference();
+      // The iOS keyboard follows the system even with a fixed app theme.
+      if (isIOS || userPreference == ThemeMode.system) {
+        WidgetsBinding.instance.handlePlatformBrightnessChanged();
+      }
       if (userPreference != ThemeMode.system) return;
-      WidgetsBinding.instance.handlePlatformBrightnessChanged();
       final systemIsDark =
           WidgetsBinding.instance.platformDispatcher.platformBrightness ==
               Brightness.dark;

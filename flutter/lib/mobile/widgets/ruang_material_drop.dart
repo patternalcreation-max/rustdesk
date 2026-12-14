@@ -448,6 +448,7 @@ class _DropPanelState extends State<_DropPanel> {
                   ],
                   if (verify) ...[
                     TextField(
+                        keyboardAppearance: MediaQuery.platformBrightnessOf(context),
                         controller: _secret,
                         obscureText: true,
                         autocorrect: false,
@@ -468,6 +469,7 @@ class _DropPanelState extends State<_DropPanel> {
                   ],
                   if (state == _DropState.browse) ...[
                     TextField(
+                        keyboardAppearance: MediaQuery.platformBrightnessOf(context),
                         controller: _name,
                         autocorrect: false,
                         enableSuggestions: false,

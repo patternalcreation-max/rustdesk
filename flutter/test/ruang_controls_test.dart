@@ -9,6 +9,55 @@ import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/models/model.dart' show ruangRevealOffset;
 
 void main() {
+  testWidgets('Remote keyboard follows iPadOS independently of the app theme', (
+    t,
+  ) async {
+    final platform = t.binding.platformDispatcher;
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    platform.platformBrightnessTestValue = Brightness.dark;
+    final editor = GlobalKey<EditableTextState>();
+    final focus = FocusNode();
+    final controller = TextEditingController();
+    final values = <String>[];
+    addTearDown(focus.dispose);
+    addTearDown(controller.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        themeMode: ThemeMode.light,
+        home: Stack(
+          children: [
+            RuangKeyboardInput(
+              editor: editor,
+              controller: controller,
+              focus: focus,
+              onChanged: values.add,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final state = editor.currentState!;
+    state.requestKeyboard();
+    await t.pump();
+    expect(t.testTextInput.setClientArgs?['keyboardAppearance'], 'Brightness.dark');
+    t.testTextInput.enterText('draft');
+    await t.pump();
+    platform.platformBrightnessTestValue = Brightness.light;
+    await t.pumpAndSettle();
+    expect(editor.currentState, same(state));
+    expect(state.widget.keyboardAppearance, Brightness.light);
+    expect(focus.hasPrimaryFocus, isTrue);
+    expect(controller.text, 'draft');
+    expect(values, ['draft']);
+
+    focus.unfocus();
+    await t.pump();
+    state.requestKeyboard();
+    await t.pump();
+    expect(t.testTextInput.setClientArgs?['keyboardAppearance'], 'Brightness.light');
+  });
+
   testWidgets('A second request reopens an attached but hidden iPad keyboard', (
     t,
   ) async {

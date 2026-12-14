@@ -297,6 +297,7 @@ class _TextPanelState extends State<_TextPanel> {
       Expanded(
           child: TextField(
         key: ValueKey(owner._index),
+        keyboardAppearance: MediaQuery.platformBrightnessOf(context),
         autofocus: true,
         focusNode: _focus,
         controller: _editor,

@@ -38,6 +38,7 @@ class RuangKeyboardInput extends StatelessWidget {
             autocorrect: false,
             autofillHints: null,
             maxLines: null,
+            keyboardAppearance: MediaQuery.platformBrightnessOf(context),
             keyboardType: TextInputType.multiline,
             textInputAction: TextInputAction.newline,
             onTapOutside: (_) {},

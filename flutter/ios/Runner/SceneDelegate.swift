@@ -10,6 +10,35 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   ) {
     (UIApplication.shared.delegate as? AppDelegate)?.sceneWillConnect(
       window: window, launchURL: connectionOptions.urlContexts.first?.url)
+    if #available(iOS 17.0, *) {
+      window?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+        (window: UIWindow, _: UITraitCollection) in
+        Self.refreshKeyboard(in: window)
+      }
+    }
+  }
+
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    Self.refreshKeyboard(in: window)
+  }
+
+  func windowScene(
+    _ windowScene: UIWindowScene,
+    didUpdate previousCoordinateSpace: UICoordinateSpace,
+    interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation,
+    traitCollection previousTraitCollection: UITraitCollection
+  ) {
+    if #available(iOS 17.0, *) { return }
+    if previousTraitCollection.userInterfaceStyle != windowScene.traitCollection.userInterfaceStyle {
+      Self.refreshKeyboard(in: window)
+    }
+  }
+
+  private static func refreshKeyboard(in window: UIWindow?) {
+    guard let window = window, let host = window.rootViewController?.viewIfLoaded else { return }
+    let style = window.traitCollection.userInterfaceStyle
+    guard style != .unspecified else { return }
+    _ = RuangRefreshKeyboard(host, style == .dark ? .dark : .light)
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

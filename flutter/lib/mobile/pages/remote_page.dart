@@ -1168,6 +1168,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: _room || !_showEdit
                   ? Container()
                   : TextFormField(
+                      keyboardAppearance: isIOS
+                          ? MediaQuery.platformBrightnessOf(context)
+                          : null,
                       textInputAction: TextInputAction.newline,
                       autocorrect: false,
                       // Flutter 3.16.9 Android.

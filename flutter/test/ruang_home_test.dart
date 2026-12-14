@@ -54,6 +54,17 @@ void main() {
     );
   }
 
+  testWidgets('Connection keyboard follows iPadOS with a dark app theme',
+      (tester) async {
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    platform.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpWidget(home(dark: true));
+    await tester.showKeyboard(find.byType(TextField));
+    expect(tester.testTextInput.setClientArgs?['keyboardAppearance'],
+        'Brightness.light');
+  });
+
   testWidgets('iPad shows the device library beside manual connection',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(1194, 834));
