@@ -3034,16 +3034,44 @@ class CanvasModel with ChangeNotifier {
     setScrollPercent(percentX, percentY);
   }
 
-  Rect? ruangCaret;
+  Rect? _ruangCaret;
+  Offset? _ruangClick;
+  Rect? get ruangCaret => _ruangCaret;
+  set ruangCaret(Rect? value) {
+    _ruangCaret = value;
+    if (value == null) _ruangClick = null;
+  }
+
+  // Windows may return a whole document. Capture the click before waiting
+  // for the focus reply, since the mouse can move while it is in flight.
+  void beginRuangFocus() {
+    _ruangCaret = null;
+    _ruangClick = parent.target?.cursorModel.offset;
+  }
 
   bool revealRuangCaret() {
-    final field = ruangCaret;
+    var field = ruangCaret;
     final screen = parent.target?.ffiModel.rect;
-    if (field == null || screen == null || !screen.contains(field.center)) {
-      return false;
-    }
+    if (field == null || screen == null) return false;
+    final point = _ruangClick;
     updateSize();
     if (_size.isEmpty || _scale <= 0) return false;
+    if (point != null && screen.contains(point) && field.contains(point)) {
+      // Prefer the whole prompt when it fits. For an oversized editor, keep
+      // some text on each side of the click instead of chasing its far edge.
+      final radius = 24 / _scale;
+      final wide = field.width * _scale > _size.width - 24;
+      final tall = field.height * _scale > _size.height - 24;
+      field = Rect.fromLTRB(
+        wide ? max(field.left, point.dx - radius) : field.left,
+        tall ? max(field.top, point.dy - radius) : field.top,
+        wide ? min(field.right, point.dx + radius) : field.right,
+        tall ? min(field.bottom, point.dy + radius) : field.bottom,
+      ).intersect(screen);
+    } else if (!screen.contains(field.center)) {
+      return false;
+    }
+    _timerMobileFocusCanvasCursor?.cancel();
     final moved = ruangRevealOffset(_size, screen, field, _scale, Offset(_x, _y));
     _x = moved.dx;
     _y = moved.dy;
@@ -3414,6 +3442,20 @@ class CursorModel with ChangeNotifier {
   List<Rect> get blockedRects => List.unmodifiable(_blockedRects);
 
   set blockEvents(bool v) => _blockEvents = v;
+
+  void syncRuangKeyboardInsets() {
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    final visible = view.viewInsets.bottom > 0;
+    if (visible != lastKeyboardIsVisible) {
+      keyHelpToolsVisibilityChanged(null, visible);
+    }
+    // iPadOS may report visibility before the final inset, or change height
+    // without another visibility event. Never fight a manual pan or pinch.
+    final canvas = parent.target?.canvasModel;
+    if (visible && canvas != null && !canvas.isMobileCanvasChanged) {
+      canvas.revealRuangCaret();
+    }
+  }
 
   keyHelpToolsVisibilityChanged(Rect? rect, bool keyboardIsVisible) {
     _keyHelpToolsRect = rect;

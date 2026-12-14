@@ -361,6 +361,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  @override
+  void didChangeMetrics() {
+    if (!mounted || !_room || !_showEdit || _roomBlocked ||
+        !_mobileFocusNode.hasFocus) return;
+    gFFI.cursorModel.syncRuangKeyboardInsets();
+  }
+
   // For client side
   // When switching from other app to this app, try to sync clipboard.
   void trySyncClipboard() {
@@ -421,7 +428,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if (!_showEdit) return;
       if (visible) {
         _roomKeyboardReported = true;
-        gFFI.cursorModel.keyHelpToolsVisibilityChanged(null, true);
+        gFFI.cursorModel.syncRuangKeyboardInsets();
         _roomUpdate();
       } else if (_roomKeyboardReported) {
         // A local sheet's final hide event may arrive during the next request.

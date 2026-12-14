@@ -228,7 +228,7 @@ extension _RuangSession on _RemotePageState {
   void _primary() {
     if (!_room || _roomBlocked) return;
     _afterPresentation = null;
-    gFFI.canvasModel.ruangCaret = null;
+    gFFI.canvasModel.beginRuangFocus();
     if (!_showEdit) _timer?.cancel();
     unawaited(_typing.click());
   }
