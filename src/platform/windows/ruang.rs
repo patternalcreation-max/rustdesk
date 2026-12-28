@@ -53,6 +53,14 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
         "ruang_caps_v1".into(),
         Value::from(1 | 2 | 8 | 64 | 128 | 256 | 512),
     );
+    if let (Some(sha), Some(number)) = (
+        option_env!("RUANG_GIT_SHA"),
+        option_env!("RUANG_BUILD_NUM").and_then(|n| n.parse::<u32>().ok()),
+    ) {
+        map.insert("ruang_host_sha".into(), Value::from(sha));
+        map.insert("ruang_host_build".into(), Value::from(number));
+        map.insert("ruang_caps_v2".into(), Value::from(0));
+    }
     *additions = Value::Object(map).to_string();
 }
 
@@ -255,6 +263,13 @@ mod tests {
         attach_layout(&mut data, 2);
         let info: Value = serde_json::from_str(&data).unwrap();
         assert_eq!(info["ruang_caps_v1"], 971);
+        if let (Some(sha), Some(build)) =
+            (option_env!("RUANG_GIT_SHA"), option_env!("RUANG_BUILD_NUM"))
+        {
+            assert_eq!(info["ruang_host_sha"], sha);
+            assert_eq!(info["ruang_host_build"], build.parse::<u32>().unwrap());
+            assert_eq!(info["ruang_caps_v2"], 0);
+        }
         assert_eq!(info["idd_impl"], "legacy");
         let mut w = Workspace::default();
         for (op, expected) in [(2, false), (1, true), (2, true), (0, false)] {

@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "GeneratedPluginRegistrant.h"
+#import "../RuangClipboard/RuangClipboard.h"
 
 #import "bridge_generated.h"
 

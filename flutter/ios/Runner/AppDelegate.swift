@@ -42,7 +42,15 @@ import GameController
         result(GCKeyboard.coalesced != nil)
         return
       }
-      guard call.method == "sharePng" || call.method == "copyPng" else {
+      if call.method == "readClipboardPng" {
+        guard controller?.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
+          result(FlutterError(code: "clipboard_unavailable", message: nil, details: nil))
+          return
+        }
+        RuangClipboard.readPng(result)
+        return
+      }
+      guard call.method == "sharePng" || call.method == "copyPng" || call.method == "copyLocalText" else {
         result(FlutterMethodNotImplemented)
         return
       }
@@ -50,6 +58,10 @@ import GameController
             let bytes = call.arguments as? FlutterStandardTypedData,
             !bytes.data.isEmpty, bytes.data.count <= 32 * 1024 * 1024 else {
         result(false)
+        return
+      }
+      if call.method == "copyLocalText" {
+        result(RuangClipboard.copyLocalText(bytes.data))
         return
       }
       if call.method == "copyPng" {
