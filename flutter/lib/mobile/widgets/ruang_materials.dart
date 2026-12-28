@@ -24,6 +24,7 @@ import 'ruang_pasteboard_stub.dart'
     if (dart.library.ffi) 'ruang_pasteboard.dart';
 
 part 'ruang_material_capture.dart';
+part '../ruang/snip_overlay.dart';
 part 'ruang_material_copy.dart';
 part 'ruang_material_drop.dart';
 part 'ruang_material_text.dart';

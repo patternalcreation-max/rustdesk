@@ -33,7 +33,10 @@ class RuangCrop {
         x(area.left), y(area.top), x(area.right), y(area.bottom));
   }
 
-  static Future<Uint8List> png(ui.Image frame, Rect source) async {
+  static Future<Uint8List> png(ui.Image frame, Rect source) =>
+      _render(frame, source, const []);
+  static Future<Uint8List> _render(
+      ui.Image frame, Rect source, List<_Mark> marks) async {
     if (source.isEmpty ||
         source.width * source.height > 16777216 ||
         source.left < 0 ||
@@ -45,8 +48,10 @@ class RuangCrop {
       throw const FormatException('Invalid crop');
     }
     final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawImageRect(frame, source, Offset.zero & source.size,
+    final canvas = Canvas(recorder);
+    canvas.drawImageRect(frame, source, Offset.zero & source.size,
         Paint()..filterQuality = FilterQuality.none);
+    _drawMarks(canvas, Offset.zero & source.size, source.size, marks);
     final picture = recorder.endRecording();
     try {
       final image =
@@ -80,7 +85,9 @@ class _CapturePanel extends StatefulWidget {
 /// Draw previews directly so private screenshots never enter Flutter's
 /// process-wide ImageCache.
 class _FramePainter extends CustomPainter {
-  const _FramePainter(this.image, this.source, this.selection);
+  const _FramePainter(this.image, this.source, this.selection,
+      [this.marks = const []]);
+  final List<_Mark> marks;
   final ui.Image image;
   final Rect source;
   final Rect? selection;
@@ -94,6 +101,8 @@ class _FramePainter extends CustomPainter {
         source,
         Alignment.center.inscribe(fitted, bounds),
         Paint()..filterQuality = FilterQuality.low);
+    _drawMarks(
+        canvas, Alignment.center.inscribe(fitted, bounds), source.size, marks);
     final box = selection;
     if (box == null) return;
     final mask = Path()
@@ -113,7 +122,8 @@ class _FramePainter extends CustomPainter {
   bool shouldRepaint(_FramePainter oldDelegate) =>
       oldDelegate.image != image ||
       oldDelegate.source != source ||
-      oldDelegate.selection != selection;
+      oldDelegate.selection != selection ||
+      oldDelegate.marks != marks;
 }
 
 class _CapturePanelState extends State<_CapturePanel> {
@@ -129,6 +139,8 @@ class _CapturePanelState extends State<_CapturePanel> {
   int? _pointer;
   Uint8List? _png;
   ui.Image? _native;
+  List<_Mark> _marks = const [];
+  bool _editing = false;
   @override
   void dispose() {
     _native?.dispose();
@@ -176,7 +188,7 @@ class _CapturePanelState extends State<_CapturePanel> {
   bool _busy = false;
   bool _drop = false;
 
-  Future<void> _act(String action, Rect source) async {
+  Future<void> _act(String action, Rect source, {List<_Mark>? marks}) async {
     if (_busy || !_valid) {
       if (!_valid) owner._dismiss();
       return;
@@ -186,7 +198,15 @@ class _CapturePanelState extends State<_CapturePanel> {
       _message = null;
     });
     try {
-      if (action == 'host') {
+      if (marks != null) {
+        final result =
+            await RuangCrop._render(_native ?? widget.frame!, source, marks);
+        if (_valid) {
+          _png = result;
+          _marks = marks;
+          _editing = false;
+        }
+      } else if (action == 'host') {
         await _hostPreview(source);
       } else if (action == 'preview') {
         final result = await RuangCrop.png(widget.frame!, source);
@@ -235,18 +255,39 @@ class _CapturePanelState extends State<_CapturePanel> {
     final size = Size(image.width.toDouble(), image.height.toDouble());
     final source = _selection ?? (Offset.zero & size);
     final png = _png;
+    final native = _native;
+    final shown = native == null
+        ? source
+        : Rect.fromLTWH(
+            0, 0, native.width.toDouble(), native.height.toDouble());
+    if (_editing && png != null) {
+      return _Panel(
+          dockLabel('Mark up', 'Anotasi'),
+          _RuangSnipOverlay(
+              image: native ?? image,
+              source: shown,
+              initial: _marks,
+              busy: _busy,
+              message: _message,
+              onCancel: () => setState(() {
+                    _editing = false;
+                    _message = null;
+                  }),
+              onDone: (marks) => _act('markup', shown, marks: marks)),
+          close: owner._dismiss,
+          wide: true);
+    }
     final pc = owner.stageImage != null && owner.canStageImage?.call() == true;
     final title = png == null
         ? dockLabel('Drag to crop', 'Seret untuk memotong')
         : dockLabel('Preview PNG', 'Pratinjau PNG');
     return _Panel(
-      '$title  ·  ${source.width.toInt()} × ${source.height.toInt()}',
+      '$title  ·  ${shown.width.toInt()} × ${shown.height.toInt()}',
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Expanded(
           child: png != null
-              ? _native == null
-                  ? CustomPaint(painter: _FramePainter(image, source, null))
-                  : _clipboardPicture(_native!)
+              ? CustomPaint(
+                  painter: _FramePainter(native ?? image, shown, null, _marks))
               : LayoutBuilder(builder: (context, limits) {
                   final fitted =
                       applyBoxFit(BoxFit.contain, size, limits.biggest)
@@ -308,6 +349,7 @@ class _CapturePanelState extends State<_CapturePanel> {
                   onPressed: () => setState(() {
                     if (png != null) {
                       _png = null;
+                      _marks = const [];
                       _native?.dispose();
                       _native = null;
                     } else {
@@ -330,6 +372,13 @@ class _CapturePanelState extends State<_CapturePanel> {
                       onPressed: () => _act('preview', source),
                       child: Text(dockLabel('Preview', 'Pratinjau')))
                 else ...[
+                  TextButton.icon(
+                      onPressed: () => setState(() {
+                            _editing = true;
+                            _message = null;
+                          }),
+                      icon: const Icon(Icons.draw_rounded),
+                      label: Text(dockLabel('Mark up', 'Anotasi'))),
                   TextButton(
                       onPressed: () => _act('copyPng', source),
                       child: Text(dockLabel('Copy to iPad', 'Salin ke iPad'))),

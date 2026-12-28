@@ -9,13 +9,18 @@ import 'package:flutter_hbb/mobile/widgets/ruang_materials.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('88 physical crop maps the frame to its signed monitor and rejects gaps', () {
-    const monitor=Rect.fromLTWH(-1920,-100,1920,1080);
-    const size=Size(960,540);
-    expect(RuangCrop.physical(monitor,const Rect.fromLTWH(10,10,200,140),size),
-        const Rect.fromLTWH(-1900,-80,400,280));
-    expect(RuangCrop.physical(monitor,const Rect.fromLTWH(-1,1,120,80),size),isNull);
-    expect(RuangCrop.physical(monitor,Rect.zero,size),isNull);
+  test('88 physical crop maps the frame to its signed monitor and rejects gaps',
+      () {
+    const monitor = Rect.fromLTWH(-1920, -100, 1920, 1080);
+    const size = Size(960, 540);
+    expect(
+        RuangCrop.physical(
+            monitor, const Rect.fromLTWH(10, 10, 200, 140), size),
+        const Rect.fromLTWH(-1900, -80, 400, 280));
+    expect(
+        RuangCrop.physical(monitor, const Rect.fromLTWH(-1, 1, 120, 80), size),
+        isNull);
+    expect(RuangCrop.physical(monitor, Rect.zero, size), isNull);
   });
   late RuangMaterials materials;
   late List<String> sends;
@@ -319,6 +324,78 @@ void main() {
     expect(staged, isEmpty);
     return staged;
   }
+
+  testWidgets(
+      '88 markup keeps pixels private until confirmed and flattens the selected cover',
+      (tester) async {
+    final staged = await previewCrop(tester);
+    await tester.tap(find.text('Mark up'));
+    await tester.pumpAndSettle();
+    expect(find.text('Paste on PC…'), findsNothing);
+    await tester.tap(find.byTooltip('Solid cover'));
+    await tester.pump();
+    final box = tester.getRect(find.byKey(const ValueKey('ruang-snip-ink')));
+    await tester.dragFrom(
+        box.center - const Offset(42, 32), const Offset(84, 64));
+    await tester.pump();
+    expect(staged, isEmpty);
+    await tester.tap(find.byTooltip('Undo mark'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Redo mark'));
+    await tester.pump();
+    await tester.tap(find.text('Done'));
+    for (var n = 0;
+        n < 200 && find.text('Paste on PC…').evaluate().isEmpty;
+        n++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(staged, isEmpty);
+    await tester.tap(find.text('Paste on PC…'));
+    await tester.pumpAndSettle();
+    expect(staged, hasLength(1));
+    await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(staged.single);
+      final crop = (await codec.getNextFrame()).image;
+      try {
+        expect([crop.width, crop.height], [200, 100]);
+        final pixels = (await crop.toByteData())!;
+        expect(pixels.getUint32(0), 0x00ff00ff);
+        expect(pixels.getUint32(4 * (50 * 200 + 100)), 0x000000ff);
+      } finally {
+        crop.dispose();
+        codec.dispose();
+      }
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('88 cancelling markup preserves the original crop',
+      (tester) async {
+    final staged = await previewCrop(tester);
+    await tester.tap(find.text('Mark up'));
+    await tester.pumpAndSettle();
+    final box = tester.getRect(find.byKey(const ValueKey('ruang-snip-ink')));
+    await tester.dragFrom(
+        box.center - const Offset(60, 0), const Offset(120, 0));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Paste on PC…'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(staged.single);
+      final crop = (await codec.getNextFrame()).image;
+      try {
+        final pixels = (await crop.toByteData())!;
+        expect(pixels.getUint32(4 * (50 * 200 + 100)), 0x00ff00ff);
+      } finally {
+        crop.dispose();
+        codec.dispose();
+      }
+    });
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('D3 Paste on PC stages only the previewed crop and closes',
       (tester) async {
