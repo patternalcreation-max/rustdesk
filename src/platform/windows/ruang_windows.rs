@@ -192,6 +192,38 @@ pub(crate) enum FocusWindow {
     Token(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppProfile {
+    Standard,
+    Explorer,
+    Terminal,
+}
+
+impl AppProfile {
+    fn detect(application: &str, class: &str) -> Self {
+        if application == "Terminal"
+            || matches!(
+                class,
+                "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS"
+            )
+        {
+            Self::Terminal
+        } else if application == "Explorer" && class == "CabinetWClass" {
+            Self::Explorer
+        } else {
+            Self::Standard
+        }
+    }
+
+    pub(crate) fn shift_paste(self) -> bool {
+        self == Self::Terminal
+    }
+
+    pub(crate) fn allow_ctrl_c(self) -> bool {
+        self != Self::Terminal
+    }
+}
+
 impl Shelf {
     pub(crate) fn new() -> Self {
         Self {
@@ -249,7 +281,11 @@ impl Shelf {
         Pin::inspect(card.pin.hwnd).filter(|pin| *pin == card.pin)
     }
 
-    pub(crate) fn focus_window(&mut self, hwnd: isize, pid: u32) -> Option<FocusWindow> {
+    pub(crate) fn focus_window(
+        &mut self,
+        hwnd: isize,
+        pid: u32,
+    ) -> Option<(FocusWindow, AppProfile)> {
         physical(|| {
             // Owned dialogs and fixed-size windows may accept typing without being
             // eligible for window management or targeted insertion.
@@ -265,21 +301,16 @@ impl Shelf {
                 }
             }
             let pin = Pin::inspect_visible(hwnd).ok_or_else(String::new)?;
-            if pin.id.pid != pid
-                || application(pid) == "Terminal"
-                || matches!(
-                    pin.id.class.as_str(),
-                    "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS"
-                )
-                || unsafe { GetForegroundWindow() } != hwnd
-            {
+            if pin.id.pid != pid || unsafe { GetForegroundWindow() } != hwnd {
                 return Err(String::new());
             }
-            Ok(if layout {
+            let profile = AppProfile::detect(application(pid), &pin.id.class);
+            let window = if layout {
                 FocusWindow::Token(self.remember(pin))
             } else {
                 FocusWindow::KeyboardOnly
-            })
+            };
+            Ok((window, profile))
         })
         .ok()
     }
@@ -722,6 +753,20 @@ mod tests {
                 h: 1200,
             },
         }
+    }
+
+    #[test]
+    fn ruang_terminal_profile_never_sends_plain_ctrl_c_or_ctrl_v() {
+        for profile in [
+            AppProfile::detect("Terminal", ""),
+            AppProfile::detect("App", "ConsoleWindowClass"),
+            AppProfile::detect("App", "CASCADIA_HOSTING_WINDOW_CLASS"),
+        ] {
+            assert!(profile.shift_paste());
+            assert!(!profile.allow_ctrl_c());
+        }
+        let editor = AppProfile::detect("Notepad", "Notepad");
+        assert!(!editor.shift_paste() && editor.allow_ctrl_c());
     }
 
     #[test]

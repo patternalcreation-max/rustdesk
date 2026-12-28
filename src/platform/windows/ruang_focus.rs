@@ -1,5 +1,9 @@
 //! Inspect only focus metadata. In particular, do not invoke Value or GetText.
-use super::super::layout::windows::{FocusWindow, Shelf};
+use super::{
+    super::layout::windows::{AppProfile, FocusWindow, Shelf},
+    compose,
+    text::set_ruang_text_private_sync,
+};
 use crate::{
     clipboard::set_ruang_image_sync, portable_service::client as portable,
     server::input_service::ruang_insert,
@@ -32,6 +36,7 @@ struct Target {
     element: IUIAutomationElement,
     token: String,
     field: String,
+    profile: AppProfile,
 }
 
 pub(super) struct Focus {
@@ -69,8 +74,66 @@ impl Focus {
             hwnd as isize
         };
         // In a console Ctrl+C can interrupt a running process.
-        shelf.lock().unwrap().focus_window(hwnd, pid)?;
+        let (_, profile) = shelf.lock().unwrap().focus_window(hwnd, pid)?;
+        if !profile.allow_ctrl_c() {
+            return None;
+        }
         Some((hwnd, pid))
+    }
+
+    pub(super) fn compose(
+        &mut self,
+        shelf: &Mutex<Shelf>,
+        token: &str,
+        field: &str,
+        text: &str,
+        restore: bool,
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        let target = self.target.as_ref()?;
+        let shift = target.profile.shift_paste();
+        if target.token != token || target.field != field || !compose::valid_text(text, shift) {
+            return None;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        let ready = || {
+            current()
+                && !portable::running()
+                && !hwnd.is_null()
+                && unsafe {
+                    GetForegroundWindow() == hwnd
+                        && [
+                            VK_CONTROL,
+                            VK_MENU,
+                            VK_SHIFT,
+                            VK_LWIN,
+                            VK_RWIN,
+                            VK_LBUTTON,
+                            VK_RBUTTON,
+                            i32::from(b'V'),
+                        ]
+                        .iter()
+                        .all(|key| GetAsyncKeyState(*key) >= 0)
+                }
+        };
+        let mut verified = || {
+            ready()
+                && self
+                    .probe(shelf, None, Some(field), &ready)
+                    .is_some_and(|v| {
+                        v["state"] == "editable" && v["token"] == token && v["field"] == field
+                    })
+        };
+        if !verified() {
+            return None;
+        }
+        let restored = set_ruang_text_private_sync(text, restore, &ready, |sequence| {
+            verified()
+                && ready()
+                && unsafe { GetClipboardSequenceNumber() } == sequence
+                && send_chord(b'V', shift)
+        })?;
+        Some(json!({"pasted":true,"restored":restored}))
     }
 
     pub(super) fn image_paste(
@@ -92,7 +155,8 @@ impl Focus {
             _ => return None,
         };
         let target = self.target.as_ref()?;
-        if target.token != token || target.field != field {
+        if target.token != token || target.field != field || target.profile == AppProfile::Terminal
+        {
             return None;
         }
         let hwnd = unsafe { GetForegroundWindow() };
@@ -156,7 +220,10 @@ impl Focus {
                 return None;
             }
             let target = self.target.as_ref()?;
-            if target.token != token || target.field != field {
+            if target.token != token
+                || target.field != field
+                || target.profile == AppProfile::Terminal
+            {
                 return None;
             }
             let hwnd = unsafe { GetForegroundWindow() };
@@ -311,8 +378,8 @@ impl Focus {
             }
             rect
         };
-        let window = shelf.lock().unwrap().focus_window(hwnd as isize, pid)?;
-        if !current() {
+        let (window, profile) = shelf.lock().unwrap().focus_window(hwnd as isize, pid)?;
+        if !current() || verify.is_some_and(|t| t.profile != profile) {
             return None;
         }
         let token = match window {
@@ -325,11 +392,15 @@ impl Focus {
         let field = verify
             .map(|t| t.field.clone())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let data = editable_reply(bounds, Some((&token, &field)))?;
+        let mut data = editable_reply(bounds, Some((&token, &field)))?;
+        if profile == AppProfile::Terminal {
+            data["profile"] = json!("terminal");
+        }
         self.target = Some(Target {
             element,
             token,
             field,
+            profile,
         });
         Some(data)
     }
@@ -350,6 +421,10 @@ fn checked_image_paste(
 }
 
 pub(super) fn send_control_letter(letter: u8) -> bool {
+    send_chord(letter, false)
+}
+
+fn send_chord(letter: u8, shift: bool) -> bool {
     // One ordered batch, with the same event marker as RustDesk's Enigo.
     // Enigo's key_click does not report whether Windows accepted the keys.
     fn key(code: u16, flags: u32) -> INPUT {
@@ -368,14 +443,16 @@ pub(super) fn send_control_letter(letter: u8) -> bool {
             u,
         }
     }
-    let ctrl = VK_CONTROL as u16;
-    let v = u16::from(letter);
-    let mut keys = [
-        key(ctrl, 0),
-        key(v, 0),
-        key(v, KEYEVENTF_KEYUP),
-        key(ctrl, KEYEVENTF_KEYUP),
-    ];
+    let mut chord = vec![VK_CONTROL as u16];
+    if shift {
+        chord.push(VK_SHIFT as u16);
+    }
+    chord.push(u16::from(letter));
+    let mut keys: Vec<_> = chord
+        .iter()
+        .map(|&code| key(code, 0))
+        .chain(chord.iter().rev().map(|&code| key(code, KEYEVENTF_KEYUP)))
+        .collect();
     let send = |events: &mut [INPUT]| unsafe {
         SendInput(
             events.len() as u32,
@@ -383,19 +460,16 @@ pub(super) fn send_control_letter(letter: u8) -> bool {
             std::mem::size_of::<INPUT>() as i32,
         )
     };
-    let sent = send(&mut keys);
-    if (1..4).contains(&sent) {
+    let sent = send(&mut keys) as usize;
+    if (1..keys.len()).contains(&sent) {
         // Only release keys that were pressed. Never repeat the shortcut.
-        let releases = if sent == 2 {
-            &mut keys[2..]
-        } else {
-            &mut keys[3..]
-        };
+        let start = sent.max(keys.len() - sent);
+        let releases = &mut keys[start..];
         if send(releases) != releases.len() as u32 {
             hbb_common::log::trace!("Ruang could not release all shortcut keys");
         }
     }
-    sent == 4
+    sent == keys.len()
 }
 
 fn confirm_click(

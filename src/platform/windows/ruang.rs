@@ -35,6 +35,8 @@ static DESKTOP: Mutex<Option<Workspace>> = Mutex::new(None);
 const UNSET: i32 = i32::MIN;
 static PRESET: AtomicI32 = AtomicI32::new(UNSET);
 
+const CAP_COMPOSE_TEXTPASTE: u32 = 1 << 0;
+
 pub(crate) fn preset() -> i32 {
     PRESET.load(Ordering::Relaxed)
 }
@@ -59,7 +61,12 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
     ) {
         map.insert("ruang_host_sha".into(), Value::from(sha));
         map.insert("ruang_host_build".into(), Value::from(number));
-        map.insert("ruang_caps_v2".into(), Value::from(0));
+        let capabilities = if cfg!(feature = "flutter") {
+            CAP_COMPOSE_TEXTPASTE
+        } else {
+            0
+        };
+        map.insert("ruang_caps_v2".into(), Value::from(capabilities));
     }
     *additions = Value::Object(map).to_string();
 }
@@ -268,7 +275,7 @@ mod tests {
         {
             assert_eq!(info["ruang_host_sha"], sha);
             assert_eq!(info["ruang_host_build"], build.parse::<u32>().unwrap());
-            assert_eq!(info["ruang_caps_v2"], 0);
+            assert_eq!(info["ruang_caps_v2"], u32::from(cfg!(feature = "flutter")));
         }
         assert_eq!(info["idd_impl"], "legacy");
         let mut w = Workspace::default();

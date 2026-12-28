@@ -1,11 +1,15 @@
 //! Bounded poll and transfer workers private to each authorized connection.
 //! Markers pass through RustDesk's existing input queue, never a UI broadcast.
+#[path = "ruang_compose.rs"]
+mod compose;
 #[path = "ruang_image.rs"]
 mod crop;
 #[path = "ruang_focus.rs"]
 mod focus;
 #[path = "ruang_copy.rs"]
 mod selection;
+#[path = "ruang_text.rs"]
+mod text;
 
 use super::layout::windows::Shelf;
 use crate::{
@@ -96,6 +100,23 @@ enum Request {
         field: String,
         text: String,
     },
+    #[serde(rename = "compose_chunk")]
+    ComposeChunk {
+        id: u64,
+        upload: String,
+        index: usize,
+        size: usize,
+        data: String,
+    },
+    #[serde(rename = "compose_deliver")]
+    ComposeDeliver {
+        id: u64,
+        token: String,
+        field: String,
+        text: Option<String>,
+        upload: Option<String>,
+        restore: Option<bool>,
+    },
     Copy {
         id: u64,
     },
@@ -136,7 +157,15 @@ impl Request {
             return None;
         }
         let request: Self = serde_json::from_str(raw).ok()?;
-        if raw.len() > 1024 && !matches!(request, Self::Insert { .. } | Self::Image { .. }) {
+        if raw.len() > 1024
+            && !matches!(
+                request,
+                Self::Insert { .. }
+                    | Self::Image { .. }
+                    | Self::ComposeChunk { .. }
+                    | Self::ComposeDeliver { text: Some(_), .. }
+            )
+        {
             return None;
         }
         let valid = |token: &str| uuid::Uuid::parse_str(token).is_ok();
@@ -169,6 +198,32 @@ impl Request {
                     && !text
                         .chars()
                         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            }
+            Self::ComposeChunk {
+                upload,
+                index,
+                size,
+                data,
+                ..
+            } => {
+                valid(upload)
+                    && compose::chunk_len(*index, *size)
+                        .is_some_and(|len| data.len() == len.div_ceil(3) * 4)
+            }
+            Self::ComposeDeliver {
+                token,
+                field,
+                text,
+                upload,
+                ..
+            } => {
+                valid(token)
+                    && valid(field)
+                    && match (text, upload) {
+                        (Some(text), None) => compose::valid_text(text, false),
+                        (None, Some(upload)) => valid(upload),
+                        _ => false,
+                    }
             }
             Self::Copy { .. } => true,
             Self::ReadCopy { ticket, index, .. } => valid(ticket) && *index < selection::MAX_CHUNKS,
@@ -220,6 +275,8 @@ impl Request {
             Self::Foreground { id } => ("foreground", *id),
             Self::Adapt { id, .. } => ("adapt", *id),
             Self::Insert { id, .. } => ("insert", *id),
+            Self::ComposeChunk { id, .. } => ("compose_chunk", *id),
+            Self::ComposeDeliver { id, .. } => ("compose_deliver", *id),
             Self::Copy { id } => ("copy", *id),
             Self::ReadCopy { id, .. } => ("readcopy", *id),
             Self::Image { id, .. } => ("image", *id),
@@ -316,10 +373,12 @@ impl Gate {
                     && self.focus.load(Ordering::Acquire) == id
                     && job.start.elapsed() < Duration::from_secs(5)
             }
-            Request::Image { .. } | Request::ReadCopy { .. } => {
+            Request::Image { .. } | Request::ReadCopy { .. } | Request::ComposeChunk { .. } => {
                 clipboard() && job.start.elapsed() < DESKTOP_TIMEOUT
             }
-            Request::Insert { id, .. } | Request::ImagePaste { id, .. } => {
+            Request::Insert { id, .. }
+            | Request::ImagePaste { id, .. }
+            | Request::ComposeDeliver { id, .. } => {
                 clipboard()
                     && self.focus.load(Ordering::Acquire) == id
                     && job.start.elapsed() < INSERT_TIMEOUT
@@ -359,20 +418,23 @@ impl Worker {
         let result = thread::Builder::new().name(name.into()).spawn(move || {
             let mut focus = focus::Focus::new();
             let mut image = crop::Upload::default();
+            let mut draft = compose::Draft::default();
             let mut copy = selection::Transfer::default();
             loop {
                 // An abandoned upload must expire even on an otherwise idle connection.
                 let epoch = || gate.clipboard_epoch.load(Ordering::Acquire);
                 let pending_copy = copy.pending(epoch(), Instant::now());
-                let next = if image.pending(epoch(), Instant::now()) || pending_copy {
-                    match receiver.recv_timeout(Duration::from_millis(250)) {
-                        Ok(item) => item,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                } else {
-                    receiver.recv().ok().flatten()
-                };
+                let pending_draft = draft.pending(epoch(), Instant::now());
+                let next =
+                    if image.pending(epoch(), Instant::now()) || pending_copy || pending_draft {
+                        match receiver.recv_timeout(Duration::from_millis(250)) {
+                            Ok(item) => item,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        receiver.recv().ok().flatten()
+                    };
                 let Some(job) = next else { break };
                 if gate.revoked.load(Ordering::Acquire) {
                     break;
@@ -415,6 +477,37 @@ impl Worker {
                             token, field, text, ..
                         } => {
                             focus.insert(&shelf, token, field, text, &current, || gate.valid(&job))
+                        }
+                        Request::ComposeChunk {
+                            upload,
+                            index,
+                            size,
+                            data,
+                            ..
+                        } => draft
+                            .push(job.clipboard_epoch, upload, *index, *size, data)
+                            .map(|_| json!({"index":index})),
+                        Request::ComposeDeliver {
+                            token,
+                            field,
+                            text,
+                            upload,
+                            restore,
+                            ..
+                        } => {
+                            let uploaded = upload
+                                .as_deref()
+                                .and_then(|key| draft.take(job.clipboard_epoch, key));
+                            text.as_deref().or(uploaded.as_deref()).and_then(|text| {
+                                focus.compose(
+                                    &shelf,
+                                    token,
+                                    field,
+                                    text,
+                                    restore.unwrap_or(true),
+                                    &current,
+                                )
+                            })
                         }
                         Request::Copy { .. } => {
                             copy.start(job.clipboard_epoch, &mut focus, &shelf, &current)
@@ -526,6 +619,8 @@ impl Host {
             if matches!(
                 request,
                 Request::Insert { .. }
+                    | Request::ComposeChunk { .. }
+                    | Request::ComposeDeliver { .. }
                     | Request::Image { .. }
                     | Request::ImagePaste { .. }
                     | Request::Copy { .. }
@@ -542,6 +637,7 @@ impl Host {
             request,
             Request::Focus { .. }
                 | Request::Insert { .. }
+                | Request::ComposeDeliver { .. }
                 | Request::ImagePaste { .. }
                 | Request::Copy { .. }
         ) {
@@ -814,6 +910,43 @@ mod tests {
         assert!(gate.valid(&image.job));
         host.cancel_focus();
         assert!(!gate.valid(&image.job));
+    }
+
+    #[test]
+    fn ruang_compose_requires_one_payload_target_and_live_permission() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let message = json!({
+            "op":"compose_deliver","id":1,"token":id,"field":id,
+            "text":"a\nb", "restore":true
+        });
+        for (key, value) in [
+            ("upload", json!(id)),
+            ("field", json!("")),
+            ("token", json!(12)),
+            ("text", json!("\u{0}")),
+            ("send", json!(true)),
+        ] {
+            let mut invalid = message.clone();
+            invalid[key] = value;
+            assert!(Request::parse(&invalid.to_string(), 0).is_none());
+        }
+        let mut host = Host::default();
+        let raw = message.to_string();
+        assert!(Host::default().request(&raw, false, |_, _| false).is_none());
+        let compose = host.request(&raw, true, |_, _| false).unwrap();
+        let _poll = host
+            .request(r#"{"op":"windows","id":2}"#, true, |_, _| false)
+            .unwrap();
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        assert!(gate.valid(&compose.job));
+        host.revoke_clipboard();
+        assert!(!gate.valid(&compose.job));
+        let chunk =
+            json!({"op":"compose_chunk","id":3,"upload":id,"size":1,"index":0,"data":"YQ=="});
+        assert!(Request::parse(&chunk.to_string(), 2).is_some());
+        assert!(host
+            .request(&chunk.to_string(), false, |_, _| false)
+            .is_none());
     }
 
     #[test]
