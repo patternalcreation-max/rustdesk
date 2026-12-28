@@ -239,6 +239,21 @@ class RuangTyping {
   int _serial = 0;
   RuangField? current;
   RuangField? bookmark;
+  RuangField? _identifying;
+  bool get identifying => _identifying != null && identical(_identifying, current);
+
+  Future<bool> identify(RuangField field, Future<void> Function() refresh,
+      bool Function() active) async {
+    final serial = _serial, epoch = link.epoch;
+    _identifying = field;
+    try {
+      await refresh();
+      return serial == _serial && epoch == link.epoch &&
+          identical(field, current) && ready() && active();
+    } finally {
+      if (identical(_identifying, field)) _identifying = null;
+    }
+  }
   void cancel({bool clear = false}) {
     _serial++;
     current = null;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
@@ -41,6 +42,26 @@ void main() {
           'token': 'W',
         }),
       );
+  test('verified chat waits for app identity and dismiss keeps the target for Return recheck', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    final ready = Completer<void>();
+    final pending = typing.identify(field, () => ready.future, () => true);
+    expect(typing.identifying, isTrue);
+    ready.complete();
+    expect(await pending, isTrue);
+    expect(typing.identifying, isFalse);
+    final stale = typing.identify(field, () async {}, () => true);
+    typing.dismiss();
+    expect(await stale, isFalse);
+    expect(typing.current, same(field));
+    final checked = typing.stillFocused(field);
+    answer(1, field:'other');
+    expect(await checked, isFalse);
+    expect(await typing.identify(field, () async {}, () => false), isFalse);
+  });
   test(
     'B1 76 never receives a new request and stale messages are dropped',
     () async {

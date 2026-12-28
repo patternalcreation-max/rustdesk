@@ -12,6 +12,70 @@ import 'package:flutter_hbb/mobile/ruang/canvas.dart';
 import 'package:flutter_hbb/mobile/ruang/composer.dart';
 
 void main() {
+  test('only a session or access change discards an unsent draft', () {
+    RuangRoomSnapshot snapshot(String geometry, {int session = 1, bool clipboard = true}) =>
+        (identity: ('A', session), geometry: geometry, allowed: true, clipboard: clipboard, caps: 971);
+    final before = snapshot('1920x1080');
+    expect(before.losesAccess(snapshot('1080x1920')), isFalse);
+    expect(before.losesAccess(snapshot('1080x1920', session: 2)), isTrue);
+    expect(before.losesAccess(snapshot('1920x1080', clipboard: false)), isTrue);
+  });
+
+  testWidgets('Stage waits for a late receipt within the link timeout', (t) async {
+    var current = (width: 1920, height: 1080);
+    final stage = RuangVirtualStage(
+      monitor: () => AdaptiveMonitor(index:1, count:2, current:current, virtual:true, modes:const []),
+      request: (_, mode) async {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        current = mode;
+      },
+    );
+    final pending = stage.rotate();
+    await t.pump(const Duration(seconds: 2));
+    expect(await pending, isTrue);
+    expect(stage.canRestore, isTrue);
+  });
+
+  test('clipboard restoration defaults on independently for each peer', () {
+    final saved = <(String, String), String>{};
+    RuangPreferences prefs(String id) => RuangPreferences.forPeer(
+      id, (_) => 'N', (_, __) => fail('global write'),
+      (id, key) => saved[(id, key)] ?? '',
+      (id, key, value) => saved[(id, key)] = value,
+    );
+    prefs('A').save('restore-pc', 'N');
+    expect(prefs('A').enabled('restore-pc'), isFalse);
+    expect(prefs('B').enabled('restore-pc'), isTrue);
+  });
+
+  test('geometry before a lost Stage receipt preserves restoration only for this display and session', () async {
+    const original = (width: 1920, height: 1080);
+    const target = (width: 1816, height: 1252);
+    var current = original;
+    var index = 1, session = 1;
+    var switchDisplay = false, disconnect = false;
+    final stage = RuangVirtualStage(
+      scope: () => session,
+      monitor: () => AdaptiveMonitor(index:index, count:3, current:current, virtual:true, modes:const []),
+      request: (_, mode) async {
+        current = mode;
+        if (switchDisplay) index++;
+        if (disconnect) session++;
+        throw const FormatException('receipt invalidated');
+      },
+    );
+    expect(await stage.apply(target), isTrue);
+    expect(stage.canRestore, isTrue);
+    expect(await stage.restore(), isTrue);
+    expect(current, original);
+    switchDisplay = true;
+    expect(await stage.apply(target), isFalse);
+    switchDisplay = false;
+    disconnect = true;
+    expect(await stage.apply(original), isFalse);
+    expect(stage.canRestore, isFalse);
+  });
+
   test('88 local defaults, safe reset and no activation without capability',
       () {
     final saved = <String, String>{

@@ -7,6 +7,15 @@ import '../widgets/adaptive_display.dart';
 
 class RuangPreferences {
   RuangPreferences(this.read, this.write);
+  factory RuangPreferences.forPeer(
+    String id, String Function(String) read, void Function(String, String) write,
+    String Function(String, String) readPeer,
+    void Function(String, String, String) writePeer,
+  ) => RuangPreferences(
+    (key) => key == 'restore-pc' ? readPeer(id, key) : read(key),
+    (key, value) => key == 'restore-pc'
+        ? writePeer(id, key, value) : write(key, value),
+  );
   final String Function(String) read;
   final void Function(String, String) write;
   final _local = <String, String>{};
@@ -65,6 +74,16 @@ class RuangPreferences {
   }
 }
 
+typedef RuangRoomSnapshot = ({
+  Object identity, String geometry, bool allowed, bool clipboard, int caps,
+});
+
+extension RuangRoomAccess on RuangRoomSnapshot {
+  bool losesAccess(RuangRoomSnapshot next) =>
+      identity != next.identity || (allowed && !next.allowed) ||
+      (clipboard && !next.clipboard) || (caps & ~next.caps) != 0;
+}
+
 enum SurfaceMode { reading, active, typing, composer, controls, overview, snip }
 
 class RuangSurfaceController extends ChangeNotifier {
@@ -116,7 +135,9 @@ class RuangStage {
 /// Manually resize a pre-existing RustDesk IDD only. A sent request is
 /// never considered applied until the same virtual screen reports its size.
 class RuangVirtualStage {
-  RuangVirtualStage({required this.monitor, required this.request});
+  RuangVirtualStage({required this.monitor, required this.request, this.scope});
+  final Object? Function()? scope;
+  Object? _owner;
   final AdaptiveMonitor? Function() monitor;
   final Future<void> Function(int, DisplayMode) request;
   AdaptiveMonitor? _original;
@@ -124,7 +145,7 @@ class RuangVirtualStage {
   bool busy = false;
   bool get canRestore {
     final current = monitor();
-    return current != null &&
+    return current != null && scope?.call() == _owner &&
         current.virtual &&
         current.current == _owned &&
         _original?.matches(current) == true;
@@ -140,16 +161,24 @@ class RuangVirtualStage {
         target.width > 3840 ||
         target.height > 3840) return false;
     if (before.current == target) return true;
+    final owner = scope?.call();
     final original = canRestore ? _original! : before;
     busy = true;
     try {
-      await request(before.index, target).timeout(const Duration(seconds: 1));
+      try {
+        await request(before.index, target).timeout(const Duration(milliseconds: 2600));
+      } on Exception {
+        // A geometry event can invalidate the link before its receipt arrives.
+        // Only an observed target in this same scope can confirm the resize.
+      }
       for (int n = 0; n <= 30; n++) {
         final now = monitor();
-        if (now == null || !now.virtual || !before.matches(now)) return false;
+        if (now == null || scope?.call() != owner ||
+            !now.virtual || !before.matches(now)) return false;
         if (now.current == target) {
           _owned = target == original.current ? null : target;
           _original = _owned == null ? null : original;
+          _owner = _owned == null ? null : owner;
           return true;
         }
         if (now.current != before.current || n == 30) return false;

@@ -41,12 +41,14 @@ extension _RuangBarSession on _RemotePageState {
   bool get _canReadWindows => _canToggleBar;
 
   Future<void> _reloadBar() async {
-    if (_readingApps || !_canReadWindows) return;
+    if (!_canReadWindows) return;
+    final pending = _readingApps;
+    if (pending != null) return pending.future;
     final epoch = _link.epoch, input = _nav.inputEpoch;
     final revision = _quick.revision;
     var applied = false;
     final display = gFFI.ffiModel.pi.currentDisplay;
-    _readingApps = true;
+    final done = _readingApps = Completer<void>();
     try {
       final reply = await _link.request('windows');
       if (reply == null ||
@@ -74,7 +76,8 @@ extension _RuangBarSession on _RemotePageState {
       );
       applied = true;
     } finally {
-      _readingApps = false;
+      _readingApps = null;
+      done.complete();
       // A hide and rapid restore can supersede a pending windows request.
       // Fetch once for that newer revision instead of waiting for the poll.
       if (!applied && _canReadWindows && _quick.apps.isEmpty && _quick.revision != revision) {

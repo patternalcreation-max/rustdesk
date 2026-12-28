@@ -130,7 +130,7 @@ extension _RuangControls on _RemotePageState {
               {'token': field!.token, 'field': field.field, 'text': text});
           if (reply == null || !valid()) return false;
         }
-        _typing.cancel();
+        _typing.dismiss();
         return true;
       }
 

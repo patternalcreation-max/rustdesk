@@ -71,7 +71,10 @@ extension _RuangSession on _RemotePageState {
     _fastTaps = _pref('fast-taps') != 'N';
     _assistSelection = _pref('selection-assist') != 'N';
     _smoothScroll = _pref('smooth-scroll') != 'N';
-    _prefs = RuangPreferences(_pref,_save);
+    _prefs = RuangPreferences.forPeer(widget.id, _pref, _save,
+      (id, key) => bind.mainGetPeerFlutterOptionSync(id:id, k:'ruang-ipad-$key'),
+      (id, key, value) => bind.mainSetPeerFlutterOptionSync(id:id, k:'ruang-ipad-$key', v:value),
+    );
     _selection.onAssistedRelease=_selectionCallout;
     _barOnTop = _pref('bar-top') == 'Y';
     _quickTools = _pref('quick-tools') != 'N';
@@ -195,7 +198,7 @@ extension _RuangSession on _RemotePageState {
       displayToken: () =>
           (_link.epoch, _nav.inputEpoch, gFFI.ffiModel.pi.currentDisplay),
     );
-    _permitted = _allowed;
+    _roomSnapshot = _snapshotRoom();
     _roomWorker = ever(gFFI.ffiModel.waitForFirstImage, (bool waiting) {
       if (!_room || !mounted) return;
       if (waiting) _invalidateRoom();
@@ -207,19 +210,21 @@ extension _RuangSession on _RemotePageState {
     unawaited(_reloadBar());
   }
 
+  RuangRoomSnapshot _snapshotRoom() => (
+    identity: (widget.id, sessionId), allowed: _allowed, clipboard: _clipboard, caps: _caps,
+    geometry: gFFI.ffiModel.pi.displays
+        .map((d) => [d.x, d.y, d.width, d.height].join(',')).join('/'),
+  );
+
   void _checkRoom() {
     if (_png.hasImage && !_png.available) _png.clear();
-    final pi = gFFI.ffiModel.pi;
-    final displays = (
-      pi.displays.map((d) => [d.x, d.y, d.width, d.height].join(',')).join('/'),
-      _caps,
-    );
-    if ((_permitted && !_allowed) ||
-        (_roomDisplays != null && _roomDisplays != displays)) {
+    final previous = _roomSnapshot;
+    final next = _roomSnapshot = _snapshotRoom();
+    if (previous.losesAccess(next)) {
       _invalidateRoom();
+    } else if (previous.geometry != next.geometry) {
+      _invalidateRoom(geometryOnly: true);
     }
-    _roomDisplays = displays;
-    _permitted = _allowed;
   }
 
   void _suspendNavigation() {
@@ -233,7 +238,7 @@ extension _RuangSession on _RemotePageState {
     if (_showEdit) _hideRoomKeyboard();
   }
 
-  void _invalidateRoom() {
+  void _invalidateRoom({bool geometryOnly = false}) {
     _clearReturn();
     _png.clear();
     _quick.clear();
@@ -249,7 +254,11 @@ extension _RuangSession on _RemotePageState {
     _materials.stop();
     _quality.clear();
     _callout=false;
-    _composeText.clear();
+    _autoComposedField = null;
+    if (!geometryOnly) {
+      _roomGeneration++;
+      _composeText.clear();
+    }
     _nav.clear();
   }
 
@@ -293,6 +302,8 @@ extension _RuangSession on _RemotePageState {
 
   void _endRoom() {
     _room = false;
+    _roomGeneration++;
+    _composeText.clear();
     RuangClipboardMessenger.active = false;
     _barRelease?.cancel();
     _lastPickTimer?.cancel();
@@ -328,7 +339,7 @@ extension _RuangSession on _RemotePageState {
     if (_png.hasImage || _showEdit) _roomUpdate();
   }
 
-  void _onField(RuangField field, bool external) {
+  Future<void> _onField(RuangField field, bool external) async {
     if (!_room || _roomBlocked || !_allowed) return;
     final c = gFFI.canvasModel;
     if (!field.editable) {
@@ -345,8 +356,17 @@ extension _RuangSession on _RemotePageState {
     final display = pi.currentDisplay;
     final screen = pi.getDisplayRect(display);
     final pos = c.ruangCanvas?.save(c.scale, Offset(c.x, c.y));
-    if (field.verified && !_quick.matches(field.token, display, RegExp('.'))) {
-      unawaited(_reloadBar());
+    if (field.verified && _link.supports(2) && _chatName(field) == null) {
+      final input = _nav.inputEpoch, session = sessionId;
+      bool active() => mounted && _room && !_barPaused && _allowed && _canReadWindows &&
+          session == sessionId && input == _nav.inputEpoch &&
+          display == gFFI.ffiModel.pi.currentDisplay && identical(_typing.current, field);
+      final joining = _readingApps != null;
+      if (!await _typing.identify(field, _reloadBar, active) || !active()) return;
+      // A joined poll may predate the tap or host token rotation.
+      if (joining && _chatName(field) == null &&
+          (!await _typing.identify(field, _reloadBar, active) || !active())) return;
+      if (_chatName(field) == null) return;
     }
     if (field.verified && screen != null && pos != null) {
       _bookmark = (view: pos, screen: screen, index: display);
@@ -440,7 +460,7 @@ extension _RuangSession on _RemotePageState {
     if(field.terminal) {
       final reply=await _link.compose(text,field,restore:_prefs.enabled('restore-pc'),
         valid:()=>_room && !_barPaused && _canInsert && _materials.active && identical(_typing.current,field));
-      _typing.cancel();
+      _typing.dismiss();
       return reply!=null;
     }
     final reply = await _link.request('insert', {
@@ -448,7 +468,7 @@ extension _RuangSession on _RemotePageState {
       'field': field.field,
       'token': field.token,
     });
-    _typing.cancel();
+    _typing.dismiss();
     return reply != null;
   }
 

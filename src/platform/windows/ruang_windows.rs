@@ -30,6 +30,15 @@ use windows::Win32::{
 const MAX_CARDS: usize = 48;
 const TOKEN_TTL: Duration = Duration::from_secs(60);
 
+fn stage_rightmost(left: i32, others: impl IntoIterator<Item = (i32, usize)>) -> bool {
+    others.into_iter().all(|(x, width)| {
+        i32::try_from(width)
+            .ok()
+            .and_then(|w| x.checked_add(w))
+            .is_some_and(|right| right <= left)
+    })
+}
+
 fn stage_matches(
     display: &DisplayInfo,
     from: (i32, i32),
@@ -493,6 +502,13 @@ impl Shelf {
             live.origin(),
             (live.width(), live.height()),
             live.is_online(),
+        ) || !stage_rightmost(
+            display.x,
+            displays
+                .iter()
+                .enumerate()
+                .filter(|(i, d)| *i != index && d.is_online())
+                .map(|(_, d)| (d.origin().0, d.width())),
         ) || !current()
         {
             return None;
@@ -815,6 +831,14 @@ mod tests {
                 h: 1200,
             },
         }
+    }
+
+    #[test]
+    fn ruang_stage_only_resizes_to_the_right_of_other_online_displays() {
+        assert!(stage_rightmost(1920, [(-1920, 1920), (0, 1920)]));
+        assert!(!stage_rightmost(1919, [(0, 1920)]));
+        assert!(!stage_rightmost(0, [(1920, 1920)]));
+        assert!(!stage_rightmost(0, [(i32::MAX, usize::MAX)]));
     }
 
     #[test]

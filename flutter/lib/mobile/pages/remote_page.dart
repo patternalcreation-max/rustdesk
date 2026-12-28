@@ -180,18 +180,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   );
 
   final _sync = RuangSync();
-  bool _room = false, _localBusy = false, _permitted = false;
+  bool _room = false, _localBusy = false;
   bool _autoKeyboard = true, _follow = true, _rotatePair = false;
   bool _fastTaps = true, _smoothScroll = true;
   bool _assistSelection = true;
   final _selection = RuangSelection();
-  bool _fitChosen = false, _canResize = false, _readingApps = false;
+  bool _fitChosen = false, _canResize = false;
+  Completer<void>? _readingApps;
+  int _roomGeneration = 0;
   bool _barPaused = false;
   bool _barOnTop = false;
   bool _checkingChatKey = false;
   bool _restoring = false;
   late final RuangPreferences _prefs;
   late final RuangVirtualStage _stage=RuangVirtualStage(
+    scope: () {
+      final pi = gFFI.ffiModel.pi;
+      final rect = pi.getDisplayRect(pi.currentDisplay);
+      return (widget.id, sessionId, _roomGeneration, rect?.topLeft);
+    },
     monitor:(){
       if(!_room || !mounted || _barPaused || !_allowed ||
           _adaptive.mode==FitMode.resolution || _appFit.enabled || _pairs.isNotEmpty) return null;
@@ -245,14 +252,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _pairs = <int, _RuangPair>{};
   ({RuangView view, Rect screen, int index})? _bookmark;
   void Function(int)? _afterPresentation;
-  Object? _roomDisplays;
+  late RuangRoomSnapshot _roomSnapshot;
 
   void _roomUpdate([VoidCallback? action]) {
     if (mounted) setState(action ?? () {});
   }
 
   void _syncRuang() {
-    if (!mounted || gFFI.closed || gFFI.id != widget.id) return;
+    if (!mounted) return;
+    if (gFFI.closed || gFFI.id != widget.id) {
+      if (_room) _invalidateRoom();
+      return;
+    }
     if (_room) _checkRoom();
     _sync.update(_adaptive, gFFI.ffiModel.pi.platformAdditions['ruang_layout']);
   }
@@ -650,6 +661,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         (_room && (!_allowed || !_showEdit))) {
       return;
     }
+    if (_room && _typing.identifying) _typing.dismiss();
     if (isIOS) {
       _handleIOSSoftKeyboardInput(newValue);
     } else {
@@ -665,6 +677,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // The software Return key in a verified chat mirrors New line.
       // Keep terminal, search boxes and physical keyboards on their own path.
       final field = _room ? _typing.current : null;
+      if (_room && (_typing.identifying ||
+          (field?.verified == true && _link.supports(2) && _chatName(field!) == null))) return;
       if (field != null && _chatEnabled(field)) {
         unawaited(_chatKey(field, submit: false));
         return;
