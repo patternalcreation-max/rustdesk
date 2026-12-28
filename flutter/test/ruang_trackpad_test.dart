@@ -125,7 +125,7 @@ void main() {
   var allowed = true;
   const start = Offset(200, 180);
   Future<void> show(WidgetTester tester,
-      {bool fast = false, bool direct = false, RuangSelection? assist}) async {
+      {bool fast = false, bool direct = false, bool loupe = false, ValueChanged<String>? triple, RuangSelection? assist}) async {
     session = _Session();
     session.ffiModel.touchMode = direct;
     input = session.inputModel;
@@ -136,6 +136,8 @@ void main() {
         home: RawTouchGestureDetectorRegion(
           ffi: session,
           ruangFastTaps: fast,
+          ruangLoupe: loupe,
+          onThreeFinger: triple,
           ruangSelection: assist,
           trackpadAllowed: () => allowed,
           onPrimaryClick: () => primary.add(input.clicks.toList()),
@@ -144,6 +146,36 @@ void main() {
       ),
     );
   }
+
+  testWidgets('88 hold enlarges then releases a precision click without a drag', (t) async {
+    await show(t,fast:true,direct:true,loupe:true);
+    final finger=await t.startGesture(start);
+    await t.pump(const Duration(milliseconds:380));
+    expect(find.byType(RawMagnifier),findsOneWidget);
+    expect(input.clicks,isEmpty);
+    await finger.moveBy(const Offset(30,0));
+    await finger.up();
+    await t.pump();
+    expect(input.clicks,[MouseButtons.left]);
+    expect(session.cursorModel.positions.last,const Offset(213.5,180));
+    expect(find.byType(RawMagnifier),findsNothing);
+    final second=await t.startGesture(start);
+    await t.pump(const Duration(milliseconds:380));
+    await second.up();
+    await t.pump();
+    expect(input.clicks.last,MouseButtons.right);
+  });
+  testWidgets('88 three fingers invoke a local action with no host wheel', (t) async {
+    final events=<String>[];
+    await show(t,fast:true,direct:true,triple:events.add);
+    final fingers=[for(int i=0;i<3;i++) await t.startGesture(start+Offset(i*60.0,0))];
+    for(final f in fingers) {await f.moveBy(const Offset(-75,0));}
+    for(final f in fingers) {await f.up();}
+    await t.pump();
+    expect(events,['undo']);
+    expect(input.clicks,isEmpty);
+    expect(input.wheel,isEmpty);
+  });
 
   for (final direct in [false, true]) {
     Future<TestGesture> beginDrag(WidgetTester t, RuangSelection assist) async {
@@ -201,6 +233,8 @@ void main() {
       final first = await beginDrag(t, assist);
       final finger = await t.startGesture(const Offset(400, 300));
       await finger.up();
+      await t.pump();
+      expect(find.byKey(const ValueKey('ruang-selection-held')), findsNothing);
       await first.moveBy(const Offset(20, 0));
       expect(input.presses, ['down']);
       await first.up();
@@ -252,6 +286,18 @@ void main() {
         expect(assist.active, isFalse);
       });
     }
+
+    testWidgets('88 triple tap keeps first pixel and never probes focus (direct=$direct)', (t) async {
+      await show(t, fast: true, direct: direct, assist: RuangSelection());
+      for (var i = 0; i < 3; i++) {
+        await t.tapAt(start + Offset(i * 3.0, 0));
+        await t.pump(const Duration(milliseconds: 60));
+      }
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.clicks, List.filled(3, MouseButtons.left));
+      if (direct) expect(session.cursorModel.positions.toSet(), {start});
+      expect(primary, isEmpty);
+    });
 
     testWidgets('82 immediate release and double tap (direct=$direct)', (t) async {
       await show(t, fast: true, direct: direct, assist: RuangSelection());

@@ -14,16 +14,7 @@ extension _RuangBarSession on _RemotePageState {
       !gFFI.chatModel.inputNode.hasFocus &&
       gFFI.chatModel.chatWindowOverlayEntry == null;
 
-  bool get _canUseBar => _canToggleBar && _appBar &&
-      (View.of(context).viewInsets.bottom == 0 || _keyboardBar);
-
-  // Local controls alone receive the double-tap guard. The desktop's
-  // recognizers, scrolling physics and first tap dispatch are independent.
-  bool _toggleReady() {
-    if (!_canToggleBar || _toggleLock?.isActive == true) return false;
-    _toggleLock = Timer(const Duration(milliseconds: 315), () {});
-    return true;
-  }
+  bool get _canUseBar => _canToggleBar;
 
   void _dockInteraction(bool active) {
     if (!_room) return;
@@ -40,36 +31,14 @@ extension _RuangBarSession on _RemotePageState {
     }
   }
 
-  void _showAppBar() {
-    if (!_toggleReady()) return;
-    _keyboardBar = _roomKeyboardVisible || View.of(context).viewInsets.bottom > 0;
-    _setAppBar(true);
-  }
-
   void _dockBar(bool top) {
-    if (_barDrag != 0 && _room) _roomUpdate(() => _barDrag = 0);
-    if (!_canUseBar || _png.hasImage || _barOnTop == top) return;
-    unawaited(HapticFeedback.selectionClick());
+    if (!_room || _roomBlocked || _png.hasImage || _barOnTop == top) return;
+    if (_prefs.enabled('taptic')) unawaited(HapticFeedback.selectionClick());
     _roomUpdate(() => _barOnTop = top);
-    _save('bar-top', top ? 'Y' : 'N');
+    _prefs.save('bar-top', top ? 'Y' : 'N');
   }
 
-  void _setAppBar(bool value) {
-    if (!_room || _quick.busy || _appFit.touching) return;
-    _roomUpdate(() {
-      _barDrag = 0;
-      _appBar = value;
-      if (!value) _keyboardBar = false;
-    });
-    _save('app-bar', value ? 'Y' : 'N');
-    if (!value) _quick.collapse();
-    if (value) unawaited(_reloadBar());
-  }
-
-  // Chat shortcuts also work when the user saved a collapsed dock. Never
-  // assume a label from a different display or a previous session.
-  bool get _canReadWindows => _canToggleBar &&
-      (_canUseBar || _typing.current?.verified == true);
+  bool get _canReadWindows => _canToggleBar;
 
   Future<void> _reloadBar() async {
     if (_readingApps || !_canReadWindows) return;
@@ -114,53 +83,26 @@ extension _RuangBarSession on _RemotePageState {
     }
   }
 
-  Widget _buildBar(bool layout, RuangField? chat, double travel) {
-    final target = _nav.nextDisplay;
-    return RuangAppBar(
-      apps: _quick.apps,
-      activeToken: _quick.active,
-      pendingToken: _quick.pending,
-      busy: _roomBlocked,
-      fitted: _appFit.enabled,
-      onInteraction: _dockInteraction,
-      onDrag: _png.hasImage ? null : (dy) {
-        if (!_canUseBar) return;
-        _roomUpdate(() => _barDrag = (_barDrag + dy)
-            .clamp(_barOnTop ? 0.0 : -travel, _barOnTop ? travel : 0.0)
-            .toDouble());
+  Widget _buildBar(RuangField? chat, bool keyboard) => RuangLivingCapsule(
+      apps: _quick.apps, active:_quick.active, keyboard:keyboard,
+      onInteraction:_dockInteraction, onPick:_pickWindow, onAction:_action,
+      onTop:_barOnTop, onDock:_dockBar, onControls:_openLive, onCompose:_compose,
+      idle:_prefs.enabled('auto-hide') ? _prefs.idle : null,
+      haptics:_prefs.enabled('taptic'),style:_prefs.glass,
+      canType:_allowed,canPaste:_clipboard,canApps:_link.supports(2),showKeys:_quickTools,
+      favorites:_favorites, onRefresh:()=>unawaited(_reloadBar()),
+      onCopy:_clipboard && _link.supports(512) ? ()=>_action(RuangAction.copyToPad):null,
+      onSnip:_pcCapture ? ()=>_action(_capture && _prefs.enabled('crop-pad') ?
+        RuangAction.cropOnPad : RuangAction.capture):null,
+      onChord:_chord,
+      onCaret:(key,word,select){
+        if (!_room || _roomBlocked || !_allowed || !_showEdit || _barPaused ||
+            _selection.active || _appFit.touching) return;
+        bind.sessionInputKey(sessionId:sessionId,name:key.key,down:false,press:true,
+            ctrl:word,shift:select,alt:false,command:false);
       },
-      onDragCancel: () => _roomUpdate(() => _barDrag = 0),
-      chatIdentity: chat,
-      onNewline: chat == null ? null
-          : () => unawaited(_chatKey(chat, submit: false)),
-      onSubmit: chat == null ? null
-          : () => unawaited(_chatKey(chat, submit: true)),
-      onDock: _png.hasImage ? null : _dockBar,
-      dockedTop: _barOnTop && !_png.hasImage,
-      nextDisplay: target,
-      onSwitchDisplay: () {
-        if (_canUseBar && target != null && _nav.nextDisplay == target) {
-          _nav.switchTo(target);
-        }
-      },
-      onSelect: _pickWindow,
-      onApps: () => _barAction(RuangAction.apps),
-      onLayout: layout ? () => _barAction(RuangAction.layout) : null,
-      onKeyboard: () => _barAction(RuangAction.keyboard),
-      onHide: () {
-        if (!_canUseBar || !_toggleReady()) return;
-        if (_keyboardBar && View.of(context).viewInsets.bottom > 0) {
-          _roomUpdate(() => _keyboardBar = false);
-        } else {
-          _setAppBar(false);
-        }
-      },
-    );
-  }
-
-  void _barAction(RuangAction action) {
-    if (_canUseBar) _action(action);
-  }
+      onNewline:chat==null ? null:()=>unawaited(_chatKey(chat, submit:false)),
+      onSubmit:chat==null ? null:()=>unawaited(_chatKey(chat,submit:true)));
 
   Future<void> _pickWindow(RuangApp app) async {
     if (!_canUseBar ||

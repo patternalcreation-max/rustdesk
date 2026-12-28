@@ -69,18 +69,22 @@ extension _RuangSession on _RemotePageState {
     _fastTaps = _pref('fast-taps') != 'N';
     _assistSelection = _pref('selection-assist') != 'N';
     _smoothScroll = _pref('smooth-scroll') != 'N';
-    _appBar = _pref('app-bar') != 'N';
+    _prefs = RuangPreferences(_pref,_save);
+    _selection.onAssistedRelease=_selectionCallout;
     _barOnTop = _pref('bar-top') == 'Y';
-    _keyboardBar = false;
     _quickTools = _pref('quick-tools') != 'N';
-    _railCollapsed = _pref('rail-collapsed') == 'Y';
-    _edgePosition = _pref('edge');
     _favorites = RuangChord.parse(_pref('keys'));
     _autoKeyboard = _pref('auto-keyboard') != 'N';
     _follow = _pref('follow') != 'N';
     _link = RuangLink(
       allowed: () => _room && _allowed,
       capabilities: () => _caps,
+      allowSnip: () => _room && _pcCapture && _clipboard &&
+          gFFI.ffiModel.pi.platformAdditions['ruang_snip_png_v1']==true,
+      capabilitiesV2: () {
+        final value=gFFI.ffiModel.pi.platformAdditions['ruang_caps_v2'];
+        return value is int && value>=0 ? value : 0;
+      },
       send: (msg) => bind.sessionSendPointer(sessionId: sessionId, msg: msg),
     );
     gFFI.ffiModel.onRuangEvent = _link.accept;
@@ -153,11 +157,19 @@ extension _RuangSession on _RemotePageState {
           PrivacyModeState.find(widget.id).value.isEmpty,
       scrollMomentum: _pref('momentum') != 'N',
     )..precisionAssist = _pref('precision') == 'Y';
+    _applyLocalPreferences();
     _png = RuangImagePaste(_link, allowed: () =>
         _room && !_barPaused && _clipboard &&
         gFFI.ffiModel.permissions['screenshot'] != false);
     _materials = RuangMaterials(
       clipboardLink: _link,
+      cropDisplay: () {
+        if(!_room || !_link.canSnip) return null;
+        final pi=gFFI.ffiModel.pi;
+        final display=pi.currentDisplay;
+        final bounds=pi.getDisplayRect(display);
+        return bounds==null ? null : (display:display,screen:bounds);
+      },
       canStageImage: () => _png.available,
       stageImage: (png) {
         if (!_png.stage(png)) return false;
@@ -189,10 +201,6 @@ extension _RuangSession on _RemotePageState {
       inputModel.setRelativeMouseMode(false);
     _roomUpdate(() => _showBar.value = false);
     unawaited(_reloadBar());
-    _barRefresh = Timer.periodic(
-      const Duration(seconds: 10),
-      (_) => unawaited(_reloadBar()),
-    );
   }
 
   void _checkRoom() {
@@ -236,19 +244,28 @@ extension _RuangSession on _RemotePageState {
     _link.invalidate();
     _materials.stop();
     _quality.clear();
+    _callout=false;
+    _composeText.clear();
     _nav.clear();
   }
 
   void _roomLifecycle(AppLifecycleState state) {
+    _resumeProbe?.cancel();
     _barPaused = state != AppLifecycleState.resumed;
     if (_barPaused) {
-      _barDrag = 0;
       _clearReturn();
+      _callout=false;
       _png.clear();
     }
     _appFit.pause(_barPaused);
     if (!_barPaused) {
       unawaited(_reloadBar());
+      final epoch = _link.epoch;
+      _resumeProbe = Timer(const Duration(seconds:2),(){
+        if (_room && !_barPaused && _link.epoch==epoch && _quick.apps.isEmpty && _canReadWindows) {
+          unawaited(_reloadBar());
+        }
+      });
       return;
     }
     _quick.clear();
@@ -258,6 +275,7 @@ extension _RuangSession on _RemotePageState {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _closeLocal?.call();
       _materials.stop();
       _link.invalidate();
       _afterPresentation = null;
@@ -271,10 +289,13 @@ extension _RuangSession on _RemotePageState {
 
   void _endRoom() {
     _room = false;
-    _barRefresh?.cancel();
     _barRelease?.cancel();
     _lastPickTimer?.cancel();
-    _toggleLock?.cancel();
+    _resumeProbe?.cancel();
+    _calloutTimer?.cancel();
+    _selection.onAssistedRelease=null;
+    gFFI.canvasModel.ruangZoomCeiling=null;
+    unawaited(RuangNativeBridge.set('sessionActive',false));
     _clearReturn();
     _quick.dispose();
     _localShield.dispose();
@@ -328,7 +349,11 @@ extension _RuangSession on _RemotePageState {
         field.rect ??
         Rect.fromCenter(center: gFFI.cursorModel.offset, width: 1, height: 2);
     _roomUpdate();
-    if (_roomKeyboardVisible) {
+    if (_prefs.enabled('auto-compose') && _chatMode && _knownChat(field) &&
+        !_didAutoCompose && !external && !_png.hasImage && !_roomKeyboardVisible) {
+      _didAutoCompose=true;
+      _compose();
+    } else if (_roomKeyboardVisible) {
       c.revealRuangCaret();
     } else if (!_png.hasImage && !external && _autoKeyboard && field.canShowKeyboard) {
       _showRoomKeyboard();
@@ -376,7 +401,6 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _hideRoomKeyboard() {
-    _keyboardBar = false;
     _roomKeyboardReported = false;
     _typing.dismiss();
     _timer?.cancel();
@@ -416,13 +440,14 @@ extension _RuangSession on _RemotePageState {
   }
 
   Future<void> _disconnect() async {
-    if (_room && (_materials.hasDrafts || _materials.transferring)) {
+    if (_room && (_materials.hasDrafts || _composeText.text.isNotEmpty || _materials.transferring)) {
       var confirmed = false;
       await _modal((ctx) async {
-        confirmed = await _materials.confirmDiscard(ctx);
+        confirmed = await _materials.confirmDiscard(ctx, composer:_composeText.text.isNotEmpty);
       });
       if (!confirmed) return;
     }
+    if (_room && _stage.canRestore) await _stage.restore();
     if (mounted && !gFFI.closed && gFFI.id == widget.id)
       clientClose(sessionId, gFFI);
   }
@@ -787,25 +812,19 @@ void _clearReturn() {
         );
         final blocked = _roomBlocked;
         final apps = _link.supports(2);
-        final layout = _link.supports(64);
-        final showDock = apps && _ready && !_showBar.value && !_showGestureHelp &&
+        final showDock = _ready && !_showBar.value && !_showGestureHelp &&
             !_localBusy && !_nav.blocked;
-        final expanded = _appBar && (!hasKeyboard || _keyboardBar);
         final field = _typing.current;
         final chat = !blocked && !_png.hasImage &&
             MediaQuery.sizeOf(context).width >= 240 &&
-            field != null && _knownChat(field) ? field : null;
+            field != null && _chatMode && _knownChat(field) ? field : null;
         final returnBar = _showAfterPaste && showDock && !blocked && !_png.hasImage;
-        final top = _barOnTop && !_png.hasImage && !returnBar;
+        final top = !hasKeyboard && _barOnTop && !_png.hasImage && !returnBar;
         final safe = MediaQuery.viewPaddingOf(context);
         // Scaffold already shrinks for the keyboard. Keep the desktop's
         // coordinate system independent of both the dock and its restore tab.
         final bottom = hasKeyboard ? 6.0 : safe.bottom + 30;
-        final dockHeight = expanded ? RuangAppBar.height : RuangAppTab.height;
-        final edgeGap = showDock ? dockHeight + 5 : 0.0;
-        final travel = (MediaQuery.sizeOf(context).height - safe.top - 6 -
-            bottom - dockHeight - View.of(context).viewInsets.bottom /
-            View.of(context).devicePixelRatio).clamp(0.0, double.infinity).toDouble();
+        final keyboard = hasKeyboard || _showEdit;
         return Stack(
           fit: StackFit.expand,
           children: [
@@ -830,7 +849,7 @@ void _clearReturn() {
                     onPointerDown: (e) => _appFit.touch(e.pointer, true),
                     onPointerUp: (e) => _appFit.touch(e.pointer, false),
                     onPointerCancel: (e) => _appFit.touch(e.pointer, false),
-                    child: body!,
+                    child: RuangTouchFeedback(enabled:_prefs.enabled('ripple'),child:body!),
                   ),
                   RuangKeyboardInput(
                     editor: _roomEditor,
@@ -841,36 +860,23 @@ void _clearReturn() {
                 ],
               ),
             ),
+            if(_ready && _allowed && !blocked && !_showBar.value && !_showGestureHelp && _prefs.enabled('edges'))
+              RuangBezel(onLeft:_compose,onRight:_capture ? ()=>_action(RuangAction.cropOnPad):null),
+            if(_callout && showDock && !blocked && !_png.hasImage && !returnBar)
+              Positioned(top:safe.top+(top?70:10),left:8,right:8,child:Center(
+                child:temporaryStrip(RuangSelectionCallout(
+                  onCopy:(){_hideCallout();_chord(RuangChord.copy);},
+                  onShare:!_clipboard || !_link.supports(512) ? null:(){_hideCallout();_action(RuangAction.copyToPad);},
+                  onClose:_hideCallout)))),
             if (showDock)
               Positioned(
                 top: top ? safe.top + 6 : null,
                 bottom: top ? null : bottom,
                 left: safe.left + 8,
                 right: safe.right + 8,
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 900),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      heightFactor: 1,
-                      child: Transform.translate(
-                        offset: Offset(0, expanded
-                            ? _barDrag.clamp(-travel, travel).toDouble() : 0),
-                        child: _selection.guard(
-                          expanded ? _buildBar(layout, chat, travel) : RuangAppTab(
-                            key: ValueKey(chat),
-                            onNewline: chat == null ? null
-                                : () => unawaited(_chatKey(chat, submit: false)),
-                            onSubmit: chat == null ? null
-                                : () => unawaited(_chatKey(chat, submit: true)),
-                            dockedTop: top,
-                            onShow: blocked ? null : _showAppBar,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+                child: Center(child:ConstrainedBox(
+                  constraints:const BoxConstraints(maxWidth:950),
+                  child:_selection.guard(_buildBar(chat, keyboard)))),
               ),
             if (returnBar)
               Positioned(
@@ -889,44 +895,8 @@ void _clearReturn() {
                   onPaste: () => unawaited(_sendImage(paste: true)),
                 ))),
               ),
-            if (_ready && !blocked && !_png.hasImage && !_showBar.value && !_showGestureHelp)
-              _selection.guard(Padding(
-                padding: EdgeInsets.only(top: returnBar ? 64 : top && showDock ? edgeGap + 6 : 0),
-                child: RuangEdge(
-                quickTools: _quickTools,
-                collapsed: _railCollapsed,
-                onCollapse: (value) {
-                  _railCollapsed = value;
-                  _save('rail-collapsed', value ? 'Y' : 'N');
-                },
-                canCopyToPad: _clipboard && _link.supports(512),
-                bottomReserve: !top && showDock ? bottom + edgeGap : 0,
-                onAction: _action,
-                onChord: _chord,
-                canType: _allowed,
-                onActivity: () {
-                  _glide.stop();
-                  _nav.stopMomentum();
-                  _typing.dismiss();
-                },
-                keyboard: _roomKeyboardVisible,
-                automatic: _link.supports(1) ? _autoKeyboard : null,
-                position: _edgePosition,
-                favorites: _favorites,
-                hasApps: apps,
-                canReturn: _typing.bookmark != null,
-                multiple: gFFI.ffiModel.pi.displays.length > 1,
-                pair: layout,
-                canCapture: _pcCapture,
-                canCropOnPad: _capture,
-                protectSnip: (button) => _localShield.watch(context, button),
-                canTransfer: _files,
-                canPaste: _clipboard,
-                onPosition: (value) {
-                  _edgePosition = value;
-                  _save('edge', value);
-                },
-              ))),
+            if (_ready && !blocked && !_png.hasImage && !returnBar && _prefs.enabled('hud'))
+              Positioned(top:safe.top+(top?68:8),left:10,child:IgnorePointer(child:_telemetry())),
             if (!_png.hasImage && !returnBar && _localShield.rect != null)
               Positioned.fromRect(
                 rect: _localShield.rect!,
@@ -941,7 +911,7 @@ void _clearReturn() {
                 activateApp: apps ? _activateApp : null,
                 fitAvailable: _appFit.supported,
                 onAltTab: _allowed ? () => _chord(RuangChord.switchApp) : null,
-                onLayout: layout ? () => _modal(_layout) : null,
+                onLayout: _link.supports(64) ? () => _modal(_layout) : null,
               ),
           ],
         );
@@ -1439,174 +1409,6 @@ void _clearReturn() {
     ));
   }
 
-  Future<void> _preferences(BuildContext page) async {
-    final l = dockLabel;
-    await showDialog<void>(
-      context: page,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) {
-          Widget toggle(
-            String title,
-            bool selected,
-            ValueChanged<bool> set, {
-            bool enabled = true,
-          }) => SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(title),
-            value: selected,
-            onChanged: !enabled ? null : (v) => update(() => set(v)),
-          );
-          return AlertDialog(
-            title: Text(l('Shortcuts & gestures', 'Pintasan & gestur')),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 420,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(l('Choose up to six', 'Pilih hingga enam')),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      children: [
-                        for (final key in RuangChord.values)
-                          FilterChip(
-                            label: Text(key.title),
-                            selected: _favorites.contains(key),
-                            onSelected: (v) => update(() {
-                              if (v && _favorites.length < 6)
-                                _favorites.add(key);
-                              if (!v && _favorites.length > 1)
-                                _favorites.remove(key);
-                              _save(
-                                'keys',
-                                _favorites.map((e) => e.name).join(','),
-                              );
-                            }),
-                          ),
-                      ],
-                    ),
-                    const Divider(),
-                    toggle(
-                      l('Automatic keyboard', 'Keyboard otomatis'),
-                      _link.supports(1) && _autoKeyboard,
-                      (v) {
-                        _autoKeyboard = v;
-                        _save('auto-keyboard', v ? 'Y' : 'N');
-                      },
-                      enabled: _link.supports(1),
-                    ),
-                    if (!_link.supports(1))
-                      Text(
-                        l(
-                          'Connect to Ruang 77 or later on the PC. The side keyboard works manually.',
-                          'Gunakan Ruang 77 atau lebih baru di PC. Ikon keyboard di tepi tetap bisa dipakai manual.',
-                        ),
-                      ),
-                    if (_link.supports(2))
-                      toggle(
-                        l('Follow selected app', 'Ikuti aplikasi pilihan'),
-                        _follow,
-                        (v) {
-                          _follow = v;
-                          _save('follow', v ? 'Y' : 'N');
-                        },
-                      ),
-                    if (_link.supports(2))
-                      toggle(
-                        l('App bar', 'Bilah aplikasi'),
-                        _appBar,
-                        _setAppBar,
-                      ),
-                    toggle(
-                      l('Shortcut column', 'Kolom pintasan'),
-                      _quickTools,
-                      (v) {
-                        _quickTools = v;
-                        _save('quick-tools', v ? 'Y' : 'N');
-                      },
-                    ),
-                    toggle(
-                      l('Instant tap', 'Ketuk instan'),
-                      _fastTaps,
-                      (v) {
-                        _fastTaps = v;
-                        _save('fast-taps', v ? 'Y' : 'N');
-                        _interactionPrefs.value++;
-                      },
-                    ),
-                    toggle(
-                      l('Two-finger selection assist', 'Bantu seleksi dua jari'),
-                      _assistSelection && _fastTaps,
-                      (v) {
-                        _assistSelection = v;
-                        _save('selection-assist', v ? 'Y' : 'N');
-                        _interactionPrefs.value++;
-                      },
-                      enabled: _fastTaps,
-                    ),
-                    Text(
-                      _fastTaps
-                          ? l('While dragging, hold a second finger down to reposition the first.',
-                              'Saat menyeret, tahan jari kedua agar jari pertama bisa dipindahkan.')
-                          : l('Turn on Instant tap to use selection assist.',
-                              'Aktifkan Ketuk instan untuk bantuan seleksi.'),
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                    toggle(
-                      l('Smooth scrolling', 'Gulir halus'),
-                      _smoothScroll,
-                      (v) {
-                        _nav.stopMomentum();
-                        _smoothScroll = v;
-                        _save('smooth-scroll', v ? 'Y' : 'N');
-                        _interactionPrefs.value++;
-                      },
-                    ),
-                    toggle(
-                      l('Scroll momentum', 'Momentum gulir'),
-                      _nav.scrollMomentum,
-                      (v) {
-                        _nav.stopMomentum();
-                        _nav.scrollMomentum = v;
-                        _save('momentum', v ? 'Y' : 'N');
-                      },
-                    ),
-                    toggle(
-                      l(
-                        'Slow pointer for precision',
-                        'Perlambat untuk presisi',
-                      ),
-                      _nav.precisionAssist,
-                      (v) {
-                        _nav.precisionAssist = v;
-                        _save('precision', v ? 'Y' : 'N');
-                      },
-                    ),
-                    toggle(
-                      l(
-                        'Pause previews on slow links',
-                        'Jeda cuplikan saat koneksi lambat',
-                      ),
-                      _quality.enabled,
-                      _quality.enable,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(l('Done', 'Selesai')),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
 }
 
 /// Select by overlap in physical Windows coordinates. Empty desktop space

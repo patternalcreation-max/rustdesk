@@ -2,6 +2,15 @@ import UIKit
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
+  private let privacyCurtain = PrivacyCurtain()
+
+  func sceneWillResignActive(_ scene: UIScene) {
+    privacyCurtain.show(in: window)
+  }
+
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    privacyCurtain.show(in: window)
+  }
 
   func scene(
     _ scene: UIScene,
@@ -19,6 +28,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
 
   func sceneDidBecomeActive(_ scene: UIScene) {
+    privacyCurtain.hide()
     Self.refreshKeyboard(in: window)
   }
 

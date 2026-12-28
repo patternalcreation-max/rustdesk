@@ -41,15 +41,15 @@ def check_host(dll, sha):
 
 def build_msi(root, files, output, build):
     # Separate product identity and directory from any installed RustDesk.
-    # No service, driver, firewall, startup or executable custom actions in M0.
+    # Portable payload only. Do not upgrade the fallback M0 installation.
     wix = ET.Element("Wix", xmlns="http://wixtoolset.org/schemas/v4/wxs")
-    package = ET.SubElement(wix, "Package", Name="Ruang M0", Manufacturer="Ruang",
+    package = ET.SubElement(wix, "Package", Name="Ruang 2.0", Manufacturer="Ruang",
                             Version=f"1.5.{build}", Scope="perMachine",
-                            UpgradeCode="9F086DC4-88A2-4313-B0E1-8C48CC230D1E")
+                            UpgradeCode="81AE6761-F8CF-450A-A068-D26DAD8947A9")
     ET.SubElement(package, "MediaTemplate", EmbedCab="yes")
-    ET.SubElement(package, "MajorUpgrade", DowngradeErrorMessage="A newer Ruang M0 is installed.")
+    ET.SubElement(package, "MajorUpgrade", DowngradeErrorMessage="A newer Ruang 2.0 is installed.")
     program_files = ET.SubElement(package, "StandardDirectory", Id="ProgramFiles64Folder")
-    dirs = {root: ET.SubElement(program_files, "Directory", Id="INSTALLFOLDER", Name="Ruang M0")}
+    dirs = {root: ET.SubElement(program_files, "Directory", Id="INSTALLFOLDER", Name="Ruang 2.0")}
     feature = ET.SubElement(package, "Feature", Id="Runtime", Title="Ruang", Level="1")
     for i, file in enumerate(files):
         for folder in reversed(file.relative_to(root).parents):

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
+import 'package:uuid/uuid.dart';
 
 typedef RuangReply = Map<String, dynamic>;
 
@@ -11,9 +12,14 @@ class RuangLink {
     required this.allowed,
     required this.capabilities,
     required this.send,
+    this.capabilitiesV2,
+    this.allowSnip,
   });
   final bool Function() allowed;
   final int Function() capabilities;
+  final int Function()? capabilitiesV2;
+  final bool Function()? allowSnip;
+  bool get canSnip => supports(512) && allowSnip?.call() == true;
   final Future<void> Function(String message) send;
 
   static int _sequence = DateTime.now().microsecondsSinceEpoch;
@@ -26,6 +32,47 @@ class RuangLink {
   bool supports(int mask) =>
       !_disposed && allowed() && (capabilities() & mask) == mask;
 
+  bool get canCompose =>
+      supports(1 | 8) && ((capabilitiesV2?.call() ?? 0) & 1) != 0;
+  Future<RuangReply?> compose(String text, RuangField field,
+      {required bool Function() valid, bool restore = true}) async {
+    final start = epoch;
+    bool live() => epoch == start && canCompose && valid();
+    if (!live() ||
+        !field.verified ||
+        text.isEmpty ||
+        text.length > 524288 ||
+        text.contains('\u0000') ||
+        (field.terminal && text.contains(RegExp(r'[\r\n\u2028\u2029]'))))
+      return null;
+    final data = <String, dynamic>{
+      'token': field.token,
+      'field': field.field,
+      'restore': restore,
+    };
+    if (utf8.encode(jsonEncode(text)).length <= 60000) {
+      data['text'] = text;
+    } else {
+      final upload = const Uuid().v4();
+      final bytes = utf8.encode(text);
+      for (int p = 0, index = 0; p < bytes.length; p += 45000, ++index) {
+        if (!live()) return null;
+        final reply = await request('compose_chunk', {
+          'upload': upload,
+          'index': index,
+          'size': bytes.length,
+          'data': base64Encode(bytes.sublist(
+              p, p + 45000 < bytes.length ? p + 45000 : bytes.length)),
+        });
+        if (reply?['index'] != index) return null;
+      }
+      data['upload'] = upload;
+    }
+    if (!live()) return null;
+    final reply = await request('compose_deliver', data);
+    return live() && reply?['pasted'] == true ? reply : null;
+  }
+
   Future<RuangReply?> request(String op, [RuangReply data = const {}]) {
     const masks = {
       'focus': 1,
@@ -35,29 +82,37 @@ class RuangLink {
       'adapt': 128 | 64,
       'foreground': 128 | 64,
       'insert': 8,
+      'compose_chunk': 1 | 8,
+      'compose_deliver': 1 | 8,
       'image': 256,
       'imagepaste': 256,
       'copy': 512,
       'readcopy': 512,
+      'snip_capture': 512,
     };
+    if (op == 'snip_capture' && !canSnip) return Future.value();
+    final composing = op == 'compose_chunk' || op == 'compose_deliver';
+    if (composing && !canCompose) return Future.value();
     final mask = masks[op];
     if (mask == null || !supports(mask) || _pending.length >= 12)
       return Future.value();
     final id = ++_sequence;
     final payload = <String, dynamic>{...data, 'op': op, 'id': id};
     if (utf8.encode(jsonEncode(payload)).length >
-        (op == 'insert' || op == 'image' ? 65536 : 1024))
+        (composing || op == 'insert' || op == 'image' ? 65536 : 1024))
       return Future.value();
     final reply = Completer<RuangReply?>();
     final timer = Timer(
       Duration(
         milliseconds: op == 'focus'
             ? 700
-            : op == 'insert' || op == 'imagepaste'
-            ? 30000
-            : op == 'image' || op == 'copy' || op == 'readcopy'
-            ? 8000
-            : 2600,
+            : op == 'snip_capture'
+                ? 5000
+                : composing || op == 'insert' || op == 'imagepaste'
+                    ? 30000
+                    : op == 'image' || op == 'copy' || op == 'readcopy'
+                        ? 8000
+                        : 2600,
       ),
       () => _finish(id, null),
     );
@@ -65,7 +120,9 @@ class RuangLink {
     Future<void> dispatch() async {
       if (!_pending.containsKey(id)) return;
       try {
-        if (!supports(mask)) {
+        if (!supports(mask) ||
+            (composing && !canCompose) ||
+            (op == 'snip_capture' && !canSnip)) {
           _finish(id, null);
           return;
         }
@@ -74,6 +131,7 @@ class RuangLink {
         _finish(id, null);
       }
     }
+
     // Preserve the host's strictly increasing ids across asynchronous FFI
     // sends while allowing several chunk acknowledgements in flight.
     if (op == 'image' || op == 'readcopy') {
@@ -120,16 +178,17 @@ class RuangLink {
 }
 
 class RuangField {
-  final bool keyboardOnly;
+  final bool keyboardOnly, terminal;
   final String? token, field;
   final Rect? rect;
   final String state;
   RuangField(RuangReply reply)
-    : keyboardOnly = reply['keyboardOnly'] == true,
-      token = validToken(reply['token']),
-      field = validToken(reply['field']),
-      state = reply['state'] is String ? reply['state'] : 'unknown',
-      rect = readBounds(reply);
+      : terminal = reply['profile'] == 'terminal',
+        keyboardOnly = reply['keyboardOnly'] == true,
+        token = validToken(reply['token']),
+        field = validToken(reply['field']),
+        state = reply['state'] is String ? reply['state'] : 'unknown',
+        rect = readBounds(reply);
   bool get editable => state == 'editable';
   bool get verified =>
       editable && !keyboardOnly && field != null && token != null;
@@ -184,8 +243,7 @@ class RuangTyping {
         serial != _serial ||
         epoch != link.epoch ||
         !ready() ||
-        !link.supports(1))
-      return;
+        !link.supports(1)) return;
     final target = RuangField(result);
     current = target;
     if (target.verified) bookmark = target;
@@ -210,8 +268,7 @@ class RuangTyping {
     if (result == null ||
         serial != _serial ||
         epoch != link.epoch ||
-        !link.supports(1))
-      return false;
+        !link.supports(1)) return false;
     final now = RuangField(result);
     return now.verified &&
         now.field == previous.field &&

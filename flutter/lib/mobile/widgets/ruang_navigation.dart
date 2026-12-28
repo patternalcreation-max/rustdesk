@@ -72,9 +72,14 @@ class RuangNavigation extends ChangeNotifier {
   bool scrollMomentum;
   bool precisionAssist = false;
 
-  double cursorGain(double speed) => precisionAssist
-      ? (.2 + speed / 340).clamp(.2, 1.0).toDouble()
-      : (speed / 240).clamp(.55, 1.0).toDouble();
+  int wheelLimit = 15;
+  double cursorGain(double speed) {
+    if (!speed.isFinite) return 1;
+    final t = (speed / 1000).clamp(0.0, 1.0);
+    return precisionAssist
+        ? math.min(1.0, .16 + 1.1 * math.pow((speed / 400).clamp(0.0, 1.0), 2)).toDouble()
+        : .2 + 2 * t * t * (3 - 2 * t);
+  }
 
   PeerInfo get _pi => _ffi.ffiModel.pi;
   CanvasModel get _canvas => _ffi.canvasModel;
@@ -493,9 +498,11 @@ class RuangNavigation extends ChangeNotifier {
         blocked ||
         !velocity.isFinite ||
         velocity.abs() < 800) return;
-    // Match the old five-detent cap. Integrate the curve by elapsed time so
+    // Integrate by elapsed time, capping each individual frame so
     // a 120 Hz display travels exactly as far as one running at 60 Hz.
-    final travel = (velocity * 120 / 550).clamp(-600.0, 600.0);
+    final cap = wheelLimit * 120.0;
+    final travel = (velocity * 120 / 550).clamp(-cap, cap);
+    var integrated = 0;
     var sent = 0;
     var previous = Duration.zero;
     final epoch = inputEpoch;
@@ -508,12 +515,13 @@ class RuangNavigation extends ChangeNotifier {
           !_ffi.ffiModel.keyboard ||
           _ffi.ffiModel.viewOnly ||
           _ffi.ffiModel.waitForFirstImage.value ||
-          elapsed - previous > const Duration(milliseconds: 50)) {
+          elapsed - previous > const Duration(milliseconds: 218)) {
         stopMomentum();
         return;
       }
+      integrated += (elapsed - previous).inMicroseconds.clamp(0, 33000).toInt();
       previous = elapsed;
-      final r = 1.0 - math.min(1.0, elapsed.inMicroseconds / 218000);
+      final r = 1.0 - math.min(1.0, integrated / 218000);
       final total = (travel * (1 - r * r * r)).round();
       if (sent != total) _ffi.inputModel.scrollPrecise(total - sent);
       sent = total;
@@ -524,7 +532,7 @@ class RuangNavigation extends ChangeNotifier {
   void wheelEnd(double velocity) {
     stopMomentum();
     if (!scrollMomentum || blocked || velocity.abs() < 800) return;
-    var ticks = (velocity.abs() / 550).floor().clamp(1, 5);
+    var ticks = (velocity.abs() / 550).floor().clamp(1, wheelLimit);
     GestureBinding.instance.pointerRouter.addGlobalRoute(_stopOnPointer);
     _momentum = Timer.periodic(const Duration(milliseconds: 42), (_) {
       if (_ffi.closed ||

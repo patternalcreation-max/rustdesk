@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,6 +9,14 @@ import 'package:flutter_hbb/mobile/widgets/ruang_materials.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('88 physical crop maps the frame to its signed monitor and rejects gaps', () {
+    const monitor=Rect.fromLTWH(-1920,-100,1920,1080);
+    const size=Size(960,540);
+    expect(RuangCrop.physical(monitor,const Rect.fromLTWH(10,10,200,140),size),
+        const Rect.fromLTWH(-1900,-80,400,280));
+    expect(RuangCrop.physical(monitor,const Rect.fromLTWH(-1,1,120,80),size),isNull);
+    expect(RuangCrop.physical(monitor,Rect.zero,size),isNull);
+  });
   late RuangMaterials materials;
   late List<String> sends;
   late bool allowed;
@@ -184,23 +194,32 @@ void main() {
   testWidgets('D1 escaped UTF-8 limit keeps the original available to copy',
       (tester) async {
     await setup(tester);
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    const channel = MethodChannel('ruang/ipad');
     final text = '😃"' * 10240;
     String? copied;
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.getData') return {'text': text};
-      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      expect(call.method, isNot('Clipboard.setData'));
       return null;
     });
     addTearDown(() =>
         messenger.setMockMethodCallHandler(SystemChannels.platform, null));
     unawaited(materials.showPaste(home));
     await tester.pumpAndSettle();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'copyLocalText');
+      copied = utf8.decode(call.arguments as Uint8List);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     expect(find.textContaining('60 KiB'), findsOneWidget);
     await tester.tap(find.text('Insert'));
     await tester.tap(find.text('Copy to iPad'));
     await tester.pumpAndSettle();
     expect(sends, isEmpty);
+    debugDefaultTargetPlatformOverride = null;
     expect(copied, text);
   });
 

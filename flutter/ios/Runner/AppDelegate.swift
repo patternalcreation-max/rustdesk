@@ -38,6 +38,8 @@ import GameController
   private func registerRuang(on controller: FlutterViewController) {
     let channel = FlutterMethodChannel(name: "ruang/ipad", binaryMessenger: controller.binaryMessenger)
     channel.setMethodCallHandler { [weak controller] call, result in
+      if let host = controller as? RuangFlutterViewController,
+         host.ruang.accept(call, result: result) { return }
       if call.method == "hardwareKeyboard" {
         result(GCKeyboard.coalesced != nil)
         return

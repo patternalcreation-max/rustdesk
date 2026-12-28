@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/ruang_brand.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
@@ -304,16 +305,30 @@ class _ConnectionPageState extends State<ConnectionPage>
   @override
   Widget build(BuildContext context) {
     final isOutgoingOnly = bind.isOutgoingOnly();
+    final ruang = isWindows && !bind.isCustomClient();
     return Column(
       children: [
         Expanded(
             child: Column(
           children: [
-            Row(
-              children: [
-                Flexible(child: _buildRemoteIDTextField(context)),
-              ],
-            ).marginOnly(top: 22),
+            if (ruang)
+              Container(
+                margin: const EdgeInsets.only(top: 14, right: 12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0xff173338) : const Color(0xffe9f6f2),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: ruangTeal.withOpacity(.16))),
+                child: LayoutBuilder(builder: (_, size) => Row(children: [
+                  Flexible(child: _buildRemoteIDTextField(context)),
+                  if (size.maxWidth > 500)
+                    Expanded(child: Icon(Icons.devices_rounded, size: 69,
+                      color: ruangTeal.withOpacity(.55))),
+                ])),
+              )
+            else
+              Row(children: [Flexible(child: _buildRemoteIDTextField(context))])
+                  .marginOnly(top: 22),
             SizedBox(height: 12),
             Divider().paddingOnly(right: 12),
             Expanded(child: PeerTabPage()),
@@ -383,7 +398,8 @@ class _ConnectionPageState extends State<ConnectionPage>
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
       decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
+          border: Border.all(color: isWindows && !bind.isCustomClient()
+              ? Colors.transparent : Theme.of(context).colorScheme.background)),
       child: Ink(
         child: Column(
           children: [

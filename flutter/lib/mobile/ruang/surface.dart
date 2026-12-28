@@ -1,0 +1,246 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../widgets/adaptive_display.dart';
+
+class RuangPreferences {
+  RuangPreferences(this.read, this.write);
+  final String Function(String) read;
+  final void Function(String, String) write;
+  final _local = <String, String>{};
+  static const defaults = {
+    'auto-hide': 'Y',
+    'idle': '3500',
+    'glass': 'auto',
+    'taptic': 'Y',
+    'curtain': 'Y',
+    'hud': 'N',
+    'auto-compose': 'Y',
+    'restore-pc': 'Y',
+    'crop-pad': 'Y',
+    'smooth-scroll': 'Y',
+    'momentum': 'Y',
+    'wheel': '15',
+    'zoom': '3',
+    'auto-keyboard': 'Y',
+    'follow': 'Y',
+    'precision': 'N',
+    'fast-taps': 'Y',
+    'selection-assist': 'Y',
+    'quick-tools': 'Y',
+    'bar-top': 'N',
+    'keys': '',
+    'pause-preview': 'N',
+    'gestures': 'Y',
+    'edges': 'Y',
+    'loupe': 'Y',
+    'ripple': 'Y',
+    'callout': 'Y',
+    'native-snip': 'N',
+  };
+  String get(String key) {
+    final v = _local[key] ?? read(key);
+    return v.isEmpty ? defaults[key] ?? '' : v;
+  }
+
+  bool enabled(String key) => get(key) == 'Y';
+  String choice(String key, List<String> options) {
+    final v = get(key);
+    return options.contains(v) ? v : defaults[key]!;
+  }
+
+  Duration get idle => Duration(
+      milliseconds:
+          int.parse(choice('idle', const ['2000', '3500', '6000', '10000'])));
+  String get glass => choice('glass', const ['auto', 'dark', 'light', 'solid']);
+  void save(String k, String v) {
+    _local[k] = v;
+    write(k, v);
+  }
+
+  void reset() {
+    defaults.forEach(save);
+  }
+}
+
+enum SurfaceMode { reading, active, typing, composer, controls, overview, snip }
+
+class RuangSurfaceController extends ChangeNotifier {
+  SurfaceMode mode = SurfaceMode.active;
+  Timer? _timer;
+  void show(SurfaceMode next, {Duration? idle}) {
+    _timer?.cancel();
+    if (mode != next) {
+      mode = next;
+      notifyListeners();
+    }
+    if (idle != null && next == SurfaceMode.active) {
+      _timer = Timer(idle, () => show(SurfaceMode.reading));
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+/// A proposed workspace. Never change Windows display configuration on resize.
+class RuangStage {
+  const RuangStage(this.landscape, this.scale);
+  final Size landscape;
+  final int scale;
+  Size get portrait => landscape.flipped;
+  static RuangStage forTablet(Size points, {bool retina = false}) {
+    if (points.shortestSide < 780)
+      return const RuangStage(Size(1700, 1116), 175);
+    final large = points.shortestSide >= 1000;
+    if (retina)
+      return RuangStage(
+          large ? const Size(2752, 2064) : const Size(2420, 1668), 200);
+    return RuangStage(
+        large ? const Size(2064, 1548) : const Size(1816, 1252), 150);
+  }
+
+  Offset origin(Iterable<Rect> monitors) => Offset(
+      monitors.fold<double>(
+          0,
+          (right, monitor) =>
+              monitor.isFinite ? math.max(right, monitor.right) : right),
+      0);
+}
+
+/// Manually resize a pre-existing RustDesk IDD only. A sent request is
+/// never considered applied until the same virtual screen reports its size.
+class RuangVirtualStage {
+  RuangVirtualStage({required this.monitor, required this.request});
+  final AdaptiveMonitor? Function() monitor;
+  final Future<void> Function(int, DisplayMode) request;
+  AdaptiveMonitor? _original;
+  DisplayMode? _owned;
+  bool busy = false;
+  bool get canRestore {
+    final current = monitor();
+    return current != null &&
+        current.virtual &&
+        current.current == _owned &&
+        _original?.matches(current) == true;
+  }
+
+  Future<bool> apply(DisplayMode target) async {
+    final before = monitor();
+    if (busy ||
+        before == null ||
+        !before.virtual ||
+        target.width < 480 ||
+        target.height < 480 ||
+        target.width > 3840 ||
+        target.height > 3840) return false;
+    if (before.current == target) return true;
+    final original = canRestore ? _original! : before;
+    busy = true;
+    try {
+      await request(before.index, target).timeout(const Duration(seconds: 1));
+      for (int n = 0; n <= 30; n++) {
+        final now = monitor();
+        if (now == null || !now.virtual || !before.matches(now)) return false;
+        if (now.current == target) {
+          _owned = target == original.current ? null : target;
+          _original = _owned == null ? null : original;
+          return true;
+        }
+        if (now.current != before.current || n == 30) return false;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      return false;
+    } on Exception {
+      return false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  Future<bool> rotate() async {
+    final screen = monitor();
+    if (screen == null || !screen.virtual) return false;
+    return apply((width: screen.current.height, height: screen.current.width));
+  }
+
+  Future<bool> restore() async => canRestore && await apply(_original!.current);
+}
+
+class RuangNativeBridge {
+  static const channel = MethodChannel('ruang/ipad');
+  static Future<void> set(String key, bool value) async {
+    try {
+      await channel.invokeMethod<bool>(key, value);
+    } on MissingPluginException {
+      // Older runners continue with standard iPadOS input behaviour.
+    } on PlatformException {
+      debugPrint('Ruang native preference unavailable');
+    }
+  }
+}
+
+class RuangGlass extends StatelessWidget {
+  const RuangGlass(
+      {super.key, required this.child, this.style = 'auto', this.radius = 26});
+  final Widget child;
+  final String style;
+  final double radius;
+  @override
+  Widget build(BuildContext context) {
+    final light = style == 'light' ||
+        (style == 'auto' && Theme.of(context).brightness == Brightness.light);
+    final solid = style == 'solid' ||
+        MediaQuery.highContrastOf(context) ||
+        MediaQuery.disableAnimationsOf(context);
+    final surface = light ? const Color(0xfff6fcfa) : const Color(0xff102427);
+    final ink = light ? const Color(0xff112f33) : const Color(0xfff0f9f7);
+    final rounded = BorderRadius.circular(radius);
+    final body = Theme(
+        data: Theme.of(context).copyWith(
+            colorScheme: ColorScheme.fromSeed(
+                seedColor: const Color(0xff008977),
+                brightness: light ? Brightness.light : Brightness.dark),
+            listTileTheme: ListTileThemeData(iconColor: ink, textColor: ink),
+            textTheme: Theme.of(context)
+                .textTheme
+                .apply(bodyColor: ink, displayColor: ink),
+            disabledColor: ink.withOpacity(.54)),
+        child: Material(
+            color: surface.withOpacity(solid ? 1 : .88),
+            child: IconTheme(
+                data: IconThemeData(color: ink, size: 21),
+                child: DefaultTextStyle(
+                    style: TextStyle(
+                        fontFamily:
+                            Theme.of(context).textTheme.bodyMedium?.fontFamily,
+                        color: ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600),
+                    child: child))));
+    return DecoratedBox(
+        decoration: BoxDecoration(borderRadius: rounded, boxShadow: const [
+          BoxShadow(
+              color: Color(0x31052024), blurRadius: 22, offset: Offset(0, 7))
+        ]),
+        child: ClipRRect(
+            borderRadius: rounded,
+            child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                    borderRadius: rounded,
+                    border: Border.all(
+                        color: light ? Colors.black12 : Colors.white24,
+                        width: .75)),
+                child: solid
+                    ? body
+                    : BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+                        child: body))));
+  }
+}

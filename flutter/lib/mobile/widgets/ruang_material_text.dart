@@ -481,8 +481,7 @@ class _TextPanelState extends State<_TextPanel> {
                     : () async {
                         bool copied;
                         try {
-                          await Clipboard.setData(ClipboardData(text: text));
-                          copied = true;
+                          copied = await copyRuangLocalText(utf8.encode(text));
                         } on PlatformException {
                           copied = false;
                         }

@@ -7,12 +7,12 @@ typedef RuangView = ({Offset center, double zoom});
 
 class RuangCanvas {
   const RuangCanvas(this.area, this.image,
-      {this.fullscreen = false, this.windowScale = 0});
+      {this.fullscreen = false, this.windowScale = 0, this.zoomCeiling = 3.0});
 
   final Size area, image;
   final bool fullscreen;
-  // A fitted app on a small PC display can require more than 1.5x.
-  final double windowScale;
+  // A fitted app can exceed the user's manual zoom ceiling.
+  final double windowScale, zoomCeiling;
   bool get valid =>
       area.isFinite && !area.isEmpty && image.isFinite && !image.isEmpty;
   double get fit =>
@@ -21,7 +21,7 @@ class RuangCanvas {
       math.max(area.width / image.width, area.height / image.height);
   double get minimum => fullscreen ? fill : fit;
   double boundScale(double value) =>
-      value.clamp(minimum, math.max(windowScale, math.max(1.5, fill))).toDouble();
+      value.clamp(minimum, math.max(windowScale, math.max(zoomCeiling, fill))).toDouble();
 
   Offset settle(double scale, Offset offset) {
     double axis(double gap, double position) =>

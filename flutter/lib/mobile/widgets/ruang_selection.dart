@@ -35,6 +35,8 @@ class RuangSelection {
   int? _original, _driver;
   Offset? _rest;
   VoidCallback? _release;
+  VoidCallback? onAssistedRelease;
+  bool _wasAssisted=false;
 
   bool get active => _release != null;
   bool get originalLifted => active && !_contacts.containsKey(_original);
@@ -50,6 +52,7 @@ class RuangSelection {
     if (event.kind != PointerDeviceKind.touch || _contacts.length >= 2) return;
     _contacts[event.pointer] = event.localPosition;
     if (!active) return;
+    _wasAssisted=true;
     _assisted.value = true;
     _driver ??= event.pointer;
   }
@@ -71,8 +74,11 @@ class RuangSelection {
 
   void _up(PointerUpEvent event) {
     if (_contacts.remove(event.pointer) == null || !active) return;
+    if (_contacts.length < 2) _assisted.value = false;
     if (_contacts.isEmpty) {
+      final notify=_wasAssisted;
       cancel();
+      if(notify)onAssistedRelease?.call();
     } else if (_driver == event.pointer) {
       _driver = null;
       _rest = _contacts.values.single;
@@ -82,6 +88,7 @@ class RuangSelection {
   void cancel() {
     final release = _release;
     _release = null;
+    _wasAssisted=false;
     _contacts.clear();
     _original = _driver = null;
     _rest = null;

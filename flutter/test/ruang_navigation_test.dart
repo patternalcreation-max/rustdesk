@@ -98,7 +98,7 @@ void main() {
     expect(canvas.scale * r.height, closeTo(1210, 1));
     expect(canvas.x + r.left * canvas.scale, closeTo(0, 1));
     canvas.clearRuangView();
-    expect(canvas.ruangCanvas!.boundScale(3), 1.5);
+    expect(canvas.ruangCanvas!.boundScale(4), 3.0);
   });
 
   test('A3 pan_900_minus2000_skala1', () {
@@ -374,6 +374,9 @@ void main() {
     nav.precisionAssist = true;
     expect(nav.cursorGain(45), lessThan(usual));
     expect(nav.cursorGain(400), 1);
+    nav.precisionAssist = false;
+    expect(nav.cursorGain(2500), closeTo(2.2, .001));
+    expect(nav.cursorGain(0), closeTo(.2, .001));
     expect(nav.blocked, isFalse);
   });
 }

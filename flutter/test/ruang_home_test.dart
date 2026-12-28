@@ -70,6 +70,8 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1194, 834));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(home(dark: true));
+    expect(find.text('Ruang 2.0'), findsOneWidget);
+    expect(find.byIcon(Icons.devices_rounded), findsOneWidget);
     expect(tester.getRect(find.text('Sesi terkini')).left,
         greaterThan(tester.getRect(find.byType(TextField)).right));
     await tester.enterText(find.byType(TextField), '123456789');

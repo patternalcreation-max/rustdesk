@@ -3,6 +3,25 @@ part of 'ruang_materials.dart';
 /// The preview lays out an unpanned copy of the original frame. Its bounds,
 /// not the remote viewport or the device pixel ratio, determine the crop.
 class RuangCrop {
+  static Rect? physical(Rect screen, Rect crop, Size frame) {
+    if (!screen.isFinite ||
+        screen.isEmpty ||
+        !frame.isFinite ||
+        frame.isEmpty ||
+        !crop.isFinite ||
+        crop.isEmpty ||
+        crop.left < 0 ||
+        crop.top < 0 ||
+        crop.right > frame.width ||
+        crop.bottom > frame.height) return null;
+    final local = pixels(Offset.zero & frame, crop, screen.size);
+    if (local.isEmpty ||
+        local.width > 8192 ||
+        local.height > 8192 ||
+        local.width * local.height > 16777216) return null;
+    return local.shift(screen.topLeft);
+  }
+
   static Rect pixels(Rect picture, Rect box, Size image) {
     final area = picture.intersect(box);
     if (area.isEmpty || picture.isEmpty || image.isEmpty) return Rect.zero;
@@ -109,6 +128,50 @@ class _CapturePanelState extends State<_CapturePanel> {
   Offset? _start;
   int? _pointer;
   Uint8List? _png;
+  ui.Image? _native;
+  @override
+  void dispose() {
+    _native?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _hostPreview(Rect source) async {
+    final info = owner.cropDisplay?.call();
+    final link = owner.clipboardLink;
+    final image = widget.frame;
+    if (info == null || link == null || image == null)
+      throw const FormatException();
+    final crop = RuangCrop.physical(info.screen, source,
+        Size(image.width.toDouble(), image.height.toDouble()));
+    if (crop == null) throw const FormatException();
+    final epoch = link.epoch;
+    bool live() =>
+        _valid &&
+        link.epoch == epoch &&
+        link.canSnip &&
+        owner.cropDisplay?.call() == info;
+    final result = await link.request('snip_capture', {
+      'display': info.display,
+      'x': crop.left.toInt(),
+      'y': crop.top.toInt(),
+      'w': crop.width.toInt(),
+      'h': crop.height.toInt()
+    });
+    if (!live() || result == null || result['kind'] != 'png')
+      throw const FormatException();
+    final png = await _readTicket(link, result, live);
+    if (!live() || png == null) throw const FormatException();
+    final preview = await _clipboardFrame(png);
+    if (!live() ||
+        preview.width != crop.width ||
+        preview.height != crop.height) {
+      preview.dispose();
+      throw const FormatException();
+    }
+    _native = preview;
+    _png = png;
+  }
+
   String? _message;
   bool _busy = false;
   bool _drop = false;
@@ -123,7 +186,9 @@ class _CapturePanelState extends State<_CapturePanel> {
       _message = null;
     });
     try {
-      if (action == 'preview') {
+      if (action == 'host') {
+        await _hostPreview(source);
+      } else if (action == 'preview') {
         final result = await RuangCrop.png(widget.frame!, source);
         if (_valid) _png = result;
       } else {
@@ -179,7 +244,9 @@ class _CapturePanelState extends State<_CapturePanel> {
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Expanded(
           child: png != null
-              ? CustomPaint(painter: _FramePainter(image, source, null))
+              ? _native == null
+                  ? CustomPaint(painter: _FramePainter(image, source, null))
+                  : _clipboardPicture(_native!)
               : LayoutBuilder(builder: (context, limits) {
                   final fitted =
                       applyBoxFit(BoxFit.contain, size, limits.biggest)
@@ -232,58 +299,68 @@ class _CapturePanelState extends State<_CapturePanel> {
           const LinearProgressIndicator()
         else
           ConstrainedBox(
-            constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.4),
-            child: SingleChildScrollView(
-              child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
-            TextButton(
-              onPressed: () => setState(() {
-                if (png != null) {
-                  _png = null;
-                } else {
-                  _selection = null;
-                }
-                _message = null;
-              }),
-              child: Text(png != null
-                  ? dockLabel('Edit', 'Ubah')
-                  : dockLabel('Full screen', 'Seluruh layar')),
-            ),
-            if (png == null)
-              FilledButton(
-                  onPressed: () => _act('preview', source),
-                  child: Text(dockLabel('Preview', 'Pratinjau')))
-            else ...[
-              TextButton(
-                  onPressed: () => _act('copyPng', source),
-                  child: Text(dockLabel('Copy to iPad', 'Salin ke iPad'))),
-              TextButton(
-                  onPressed: () => _act('sharePng', source),
-                  child: Text(dockLabel('Share', 'Bagikan'))),
-              OutlinedButton(
-                onPressed: owner.canTransfer() && !owner.transferring
-                    ? () {
-                        if (_valid) setState(() => _drop = true);
-                      }
-                    : null,
-                child: const Text('Quick Drop'),
-              ),
-              if (pc && png.length <= RuangImagePaste.maxBytes)
-                FilledButton(
-                  onPressed: () {
-                    if (_valid && owner.canStageImage?.call() == true &&
-                        owner.stageImage!(png)) {
-                      owner._dismiss();
-                    } else if (mounted) {
-                      setState(() => _message = dockLabel(
-                          'Check PC clipboard permission.',
-                          'Periksa izin clipboard PC.'));
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.4),
+              child: SingleChildScrollView(
+                  child:
+                      Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+                TextButton(
+                  onPressed: () => setState(() {
+                    if (png != null) {
+                      _png = null;
+                      _native?.dispose();
+                      _native = null;
+                    } else {
+                      _selection = null;
                     }
-                  },
-                  child: Text(dockLabel('Paste on PC…', 'Tempel di PC…')),
+                    _message = null;
+                  }),
+                  child: Text(png != null
+                      ? dockLabel('Edit', 'Ubah')
+                      : dockLabel('Full screen', 'Seluruh layar')),
                 ),
-            ],
-          ]))),
+                if (png == null && owner.cropDisplay?.call() != null)
+                  OutlinedButton.icon(
+                      onPressed: () => _act('host', source),
+                      icon: const Icon(Icons.desktop_windows_rounded),
+                      label: Text(dockLabel(
+                          'Capture live on PC', 'Cuplik langsung di PC'))),
+                if (png == null)
+                  FilledButton(
+                      onPressed: () => _act('preview', source),
+                      child: Text(dockLabel('Preview', 'Pratinjau')))
+                else ...[
+                  TextButton(
+                      onPressed: () => _act('copyPng', source),
+                      child: Text(dockLabel('Copy to iPad', 'Salin ke iPad'))),
+                  TextButton(
+                      onPressed: () => _act('sharePng', source),
+                      child: Text(dockLabel('Share', 'Bagikan'))),
+                  OutlinedButton(
+                    onPressed: owner.canTransfer() && !owner.transferring
+                        ? () {
+                            if (_valid) setState(() => _drop = true);
+                          }
+                        : null,
+                    child: const Text('Quick Drop'),
+                  ),
+                  if (pc && png.length <= RuangImagePaste.maxBytes)
+                    FilledButton(
+                      onPressed: () {
+                        if (_valid &&
+                            owner.canStageImage?.call() == true &&
+                            owner.stageImage!(png)) {
+                          owner._dismiss();
+                        } else if (mounted) {
+                          setState(() => _message = dockLabel(
+                              'Check PC clipboard permission.',
+                              'Periksa izin clipboard PC.'));
+                        }
+                      },
+                      child: Text(dockLabel('Paste on PC…', 'Tempel di PC…')),
+                    ),
+                ],
+              ]))),
       ]),
       close: owner._dismiss,
       wide: true,

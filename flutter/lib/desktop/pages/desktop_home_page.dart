@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/ruang_brand.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
@@ -85,10 +86,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           alignment: Alignment.center,
           child: loadPowered(context),
         ),
-      Align(
-        alignment: Alignment.center,
-        child: loadLogo(),
-      ),
+      if (Platform.isWindows && !bind.isCustomClient())
+        const Padding(padding: EdgeInsets.fromLTRB(12,14,12,4),
+          child: Column(children: [
+            RuangBrand(compact: true),
+            SizedBox(height: 12),
+            ClipRRect(borderRadius: BorderRadius.all(Radius.circular(14)),
+              child: SizedBox(width: double.infinity,height: 87,child: CustomPaint(painter: RuangHorizon()))),
+          ]))
+      else
+        Align(alignment: Alignment.center, child: loadLogo()),
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
@@ -130,19 +137,28 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       value: gFFI.serverModel,
       child: Container(
         width: isIncomingOnly ? 280.0 : 200.0,
-        color: Theme.of(context).colorScheme.background,
+        decoration: BoxDecoration(
+          color: Theme.of(context).colorScheme.background,
+          gradient: Platform.isWindows && !bind.isCustomClient() ? LinearGradient(
+            begin: Alignment.topCenter, end: Alignment.bottomCenter,
+            colors: [
+              Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xff133032) : const Color(0xffddf2ec),
+              Theme.of(context).colorScheme.background,
+            ]) : null),
         child: Stack(
           children: [
             Column(
               children: [
-                SingleChildScrollView(
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: SingleChildScrollView(
                   controller: _leftPaneScrollController,
                   child: Column(
                     key: _childKey,
                     children: children,
                   ),
-                ),
-                Expanded(child: Container())
+                ))
               ],
             ),
             if (isOutgoingOnly)

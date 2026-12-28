@@ -2364,13 +2364,14 @@ class CanvasModel with ChangeNotifier {
   bool _workspaceAnchored = false;
   ({RuangView view, bool wholeDesktop})? _ruangView;
   double _ruangWindowScale = 0;
+  double? ruangZoomCeiling;
 
   RuangCanvas? get ruangCanvas {
     final rect = parent.target?.ffiModel.rect;
     if (rect == null) return null;
     final canvas =
         RuangCanvas(getSize(), rect.size, fullscreen: tabletFullscreen,
-            windowScale: _ruangWindowScale);
+            windowScale: _ruangWindowScale, zoomCeiling: ruangZoomCeiling ?? 3.0);
     return canvas.valid ? canvas : null;
   }
 
@@ -2965,7 +2966,9 @@ class CanvasModel with ChangeNotifier {
     if (parent.target?.imageModel.image == null) return;
     final s = _scale;
     _scale *= v;
-    final maxs = parent.target?.imageModel.maxScale ?? 1;
+    final maxs = (ruangZoomCeiling == null ? null :
+            ruangCanvas?.boundScale(double.infinity)) ??
+        parent.target?.imageModel.maxScale ?? 1;
     final mins = (tabletFullscreen ? ruangCanvas?.minimum : null) ??
         parent.target?.imageModel.minScale ??
         1;

@@ -45,6 +45,7 @@ class RuangMaterials {
     this.forceRelay,
     this.canReadClipboard,
     this.clipboardLink,
+    this.cropDisplay,
     this.readClipboardImage = readRuangClipboardPng,
     this.canInsertMultiline,
     this.manualTarget,
@@ -58,6 +59,7 @@ class RuangMaterials {
   final bool Function() canInsert, canCapture, canTransfer;
   final bool Function()? canReadClipboard, canInsertMultiline, manualTarget;
   final RuangLink? clipboardLink;
+  final ({int display, Rect screen})? Function()? cropDisplay;
   final FutureOr<Uint8List?> Function(int maxBytes) readClipboardImage;
   final Object? Function()? displayToken;
   final bool Function(Uint8List)? stageImage;
@@ -127,10 +129,10 @@ class RuangMaterials {
     await _present(context, _CopyPanel(this, link, displayToken?.call()));
   }
 
-  Future<bool> confirmDiscard(BuildContext context) async {
-    if (!hasDrafts && !transferring) return true;
+  Future<bool> confirmDiscard(BuildContext context,{bool composer=false}) async {
+    if (!composer && !hasDrafts && !transferring) return true;
     final consequences = [
-      if (hasDrafts)
+      if (hasDrafts || composer)
         dockLabel('All local drafts will be erased.',
             'Semua draf lokal akan terhapus.'),
       if (transferring)

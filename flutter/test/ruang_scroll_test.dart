@@ -231,7 +231,12 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 300));
     expect(deltas.length, before, reason: 'Do not catch up after a stall');
+    nav.smoothWheelEnd(1200);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 51));
+    expect(deltas.length, greaterThan(before),reason:'A short hitch must not cancel motion');
     for (final hz in [60, 120]) {
+      nav.wheelLimit = 5;
       deltas.clear();
       nav.smoothWheelEnd(3600);
       await t.pump();
@@ -239,6 +244,14 @@ void main() {
         await t.pump(Duration(microseconds: (1000000 / hz).round()));
       }
       expect(deltas.reduce((a, b) => a + b), 600);
+      deltas.clear();
+      nav.wheelLimit=15;
+      nav.smoothWheelEnd(15000);
+      await t.pump();
+      for (var i = 0; i < hz ~/ 4; i++) {
+        await t.pump(Duration(microseconds: (1000000 / hz).round()));
+      }
+      expect(deltas.reduce((a,b)=>a+b),1800);
     }
   });
 }

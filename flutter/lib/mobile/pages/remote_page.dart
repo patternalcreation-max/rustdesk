@@ -22,7 +22,7 @@ import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
-import '../../common.dart';
+import '../../common.dart' hide Dialog;
 import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
@@ -36,7 +36,10 @@ import '../widgets/custom_scale_widget.dart';
 import '../../models/tablet_viewport.dart' show RuangView;
 import '../widgets/ruang_link.dart';
 import '../widgets/ruang_app_fit.dart';
-import '../widgets/ruang_app_bar.dart';
+import '../ruang/surface.dart';
+import '../ruang/canvas.dart';
+import '../ruang/capsule.dart';
+import '../ruang/composer.dart';
 import '../widgets/ruang_quick_apps.dart';
 import '../../models/ruang_presentation.dart';
 import '../widgets/ruang_edge.dart';
@@ -49,6 +52,7 @@ import '../widgets/ruang_quality.dart';
 
 part 'ruang_session.dart';
 part 'ruang_bar_session.dart';
+part 'ruang_controls.dart';
 
 final initText = '1' * 1024;
 
@@ -177,17 +181,39 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _sync = RuangSync();
   bool _room = false, _localBusy = false, _permitted = false;
   bool _autoKeyboard = true, _follow = true, _rotatePair = false;
-  bool _fastTaps = true, _smoothScroll = true, _appBar = true;
+  bool _fastTaps = true, _smoothScroll = true;
   bool _assistSelection = true;
   final _selection = RuangSelection();
   bool _fitChosen = false, _canResize = false, _readingApps = false;
   bool _barPaused = false;
-  bool _barOnTop = false, _keyboardBar = false;
+  bool _barOnTop = false;
   bool _checkingChatKey = false;
-  bool _railCollapsed = false, _restoring = false;
+  bool _restoring = false;
+  late final RuangPreferences _prefs;
+  late final RuangVirtualStage _stage=RuangVirtualStage(
+    monitor:(){
+      if(!_room || !mounted || _barPaused || !_allowed ||
+          _adaptive.mode==FitMode.resolution || _appFit.enabled || _pairs.isNotEmpty) return null;
+      final screen=_activeMonitor();
+      if(screen==null || !screen.virtual)return null;
+      final pi=gFFI.ffiModel.pi;
+      final target=pi.getDisplayRect(screen.index);
+      if(target==null || target.left<0 || target.top<0)return null;
+      for(final d in pi.displays) {
+        if(!d.isVirtualDisplayResolution && d.x+d.width>target.left)return null;
+      }
+      return screen;
+    },
+    request:(index,target)=>bind.sessionChangeResolution(sessionId:sessionId,
+       display:index,width:target.width,height:target.height));
+  final _composeText = TextEditingController();
+  Timer? _resumeProbe, _calloutTimer;
+  bool _callout = false;
+  VoidCallback? _closeLocal;
+  bool _didAutoCompose = false;
+  bool _chatMode = true;
   final _localShield = RuangLocalShield();
-  double _barDrag = 0;
-  Timer? _barRelease, _toggleLock, _lastPickTimer, _afterPasteTimer;
+  Timer? _barRelease, _lastPickTimer, _afterPasteTimer;
   String? _lastPick;
   _RuangSource? _source;
   RuangField? _pasteField;
@@ -195,8 +221,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   int _captureSerial = 0;
   final _minimizedTokens = <String>{};
   late final RuangQuickApps _quick;
-  Timer? _barRefresh;
-  String _edgePosition = '';
   List<RuangChord> _favorites = [];
   late final RuangLink _link;
   late final RuangAppFit _appFit;
@@ -336,6 +360,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     if (_room) _endRoom();
+    _composeText.dispose();
     _selection.dispose();
     _editing.dispose();
     _interactionPrefs.dispose();
@@ -388,7 +413,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (isIOS && state != AppLifecycleState.resumed) _glide.stop();
     if (_room) _roomLifecycle(state);
     if (isMobile) _adaptive.pause(state != AppLifecycleState.resumed);
-    if (state == AppLifecycleState.resumed) {
+    if (!_room && state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }
   }
@@ -904,6 +929,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       ruangSelection: _room && windows && _assistSelection
                           ? _selection
                           : null,
+                      ruangLoupe:_room && windows && _prefs.enabled('loupe'),
+                      onThreeFinger:_room && windows && _prefs.enabled('gestures') ? _three : null,
                       ruangNavigation: _room && windows ? _nav : null,
                       onPrimaryClick: _room && windows ? _primary : null,
                       child: getBodyForMobile(),

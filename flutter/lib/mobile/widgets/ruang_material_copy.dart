@@ -40,6 +40,51 @@ Widget _clipboardPicture(ui.Image image) => ClipRRect(
       ),
     );
 
+Future<Uint8List?> _readTicket(
+    RuangLink link, RuangReply info, bool Function() valid,
+    {ValueChanged<double>? progress}) async {
+  final ticket = info['ticket'], kind = info['kind'], size = info['size'];
+  if (ticket is! String ||
+      !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+          .hasMatch(ticket) ||
+      (kind != 'text' && kind != 'png') ||
+      size is! int ||
+      size < 1 ||
+      size > RuangImagePaste.maxBytes) {
+    return null;
+  }
+
+  // Leave room for base64 and the session's 16 KiB JSON reply limit.
+  const chunk = 12000;
+  final count = (size + chunk - 1) ~/ chunk;
+  final bytes = Uint8List(size);
+  for (int start = 0; start < count; start += 3) {
+    if (!valid()) return null;
+    final replies = await Future.wait<RuangReply?>([
+      for (var i = start; i < start + 3 && i < count; i++)
+        link.request('readcopy', {'ticket': ticket, 'index': i}),
+    ]);
+    if (!valid()) return null;
+    for (var j = 0; j < replies.length; j++) {
+      final index = start + j, reply = replies[j];
+      final data = reply?['data'];
+      final offset = index * chunk;
+      final end = index + 1 == count ? size : offset + chunk;
+      if (reply?['index'] is! int ||
+          reply?['index'] != index ||
+          data is! String ||
+          data.length != ((end - offset + 2) ~/ 3) * 4) {
+        return null;
+      }
+      final part = base64Decode(data);
+      if (part.length != end - offset) return null;
+      bytes.setRange(offset, end, part);
+    }
+    progress?.call((start + replies.length) / count);
+  }
+  return valid() ? bytes : null;
+}
+
 class _CopyPanel extends StatefulWidget {
   const _CopyPanel(this.owner, this.link, this.target);
   final RuangMaterials owner;
@@ -86,45 +131,10 @@ class _CopyPanelState extends State<_CopyPanel> {
       if (!_live) return;
       final info = await widget.link.request('copy');
       if (!_live || info == null) return;
-      final ticket = info['ticket'], kind = info['kind'], size = info['size'];
-      if (ticket is! String ||
-          !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
-              .hasMatch(ticket) ||
-          (kind != 'text' && kind != 'png') ||
-          size is! int ||
-          size < 1 ||
-          size > RuangImagePaste.maxBytes) {
-        return;
-      }
-
-      // Leave room for base64 and the session's 16 KiB JSON reply limit.
-      const chunk = 12000;
-      final count = (size + chunk - 1) ~/ chunk;
-      final bytes = Uint8List(size);
-      for (int start = 0; start < count; start += 3) {
-        if (!_live) return;
-        final replies = await Future.wait<RuangReply?>([
-          for (var i = start; i < start + 3 && i < count; i++)
-            widget.link.request('readcopy', {'ticket': ticket, 'index': i}),
-        ]);
-        if (!_live) return;
-        for (var j = 0; j < replies.length; j++) {
-          final index = start + j, reply = replies[j];
-          final data = reply?['data'];
-          final offset = index * chunk;
-          final end = index + 1 == count ? size : offset + chunk;
-          if (reply?['index'] is! int ||
-              reply?['index'] != index ||
-              data is! String ||
-              data.length != ((end - offset + 2) ~/ 3) * 4) {
-            return;
-          }
-          final part = base64Decode(data);
-          if (part.length != end - offset) return;
-          bytes.setRange(offset, end, part);
-        }
-        setState(() => _progress = (start + replies.length) / count);
-      }
+      final kind = info['kind'];
+      final bytes = await _readTicket(widget.link, info, () => _live,
+          progress: (v) => setState(() => _progress = v));
+      if (!_live || bytes == null) return;
       if (kind == 'text') {
         final text = utf8.decode(bytes);
         if (text.isNotEmpty && !text.contains('\x00')) _text = text;
