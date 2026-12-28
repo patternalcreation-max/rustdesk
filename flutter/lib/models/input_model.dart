@@ -1422,6 +1422,18 @@ class InputModel {
             .encode(modify({'id': id, 'type': 'wheel', 'y': y.toString()})));
   }
 
+  /// Windows accepts fractions of a wheel detent through the trackpad path.
+  Future<void> scrollPrecise(int y) async {
+    if (y == 0 ||
+        !keyboardInputAllowed ||
+        !keyboardPerm ||
+        isViewOnly ||
+        isViewCamera) return;
+    await bind.sessionSendMouse(
+        sessionId: sessionId,
+        msg: json.encode(modify({'type': 'trackpad', 'y': y.toString()})));
+  }
+
   /// Reset key modifiers to false, including [shift], [ctrl], [alt] and [command].
   void resetModifiers() {
     shift = ctrl = alt = command = false;

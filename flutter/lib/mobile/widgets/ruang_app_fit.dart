@@ -16,6 +16,7 @@ class RuangAppFit extends ChangeNotifier {
     required this.visible,
     required this.present,
     required this.onFailure,
+    this.onForeground,
   });
 
   static const option = 'ruang-ipad-window-fit';
@@ -24,6 +25,7 @@ class RuangAppFit extends ChangeNotifier {
   final bool Function(Rect) visible;
   final void Function(Rect) present;
   final VoidCallback onFailure;
+  final ValueChanged<String>? onForeground;
   RuangFitMode _mode = RuangFitMode.desktop;
   RuangFitMode get mode => _mode;
   bool get supported => link.supports(128 | 64);
@@ -36,6 +38,7 @@ class RuangAppFit extends ChangeNotifier {
   String? _failed;
   bool _reframe = false;
   final _touches = <int>{};
+  bool get touching => _touches.isNotEmpty;
   Rect? _lastFit;
 
   void touch(int pointer, bool down) {
@@ -109,6 +112,7 @@ class RuangAppFit extends ChangeNotifier {
         !visible(rect) ||
         active['overridden'] == true)
       return;
+    onForeground?.call(token);
     final adapted = active['adapted'] == true;
     if (!adapted && _mode != RuangFitMode.automatic) {
       _reframe = false;

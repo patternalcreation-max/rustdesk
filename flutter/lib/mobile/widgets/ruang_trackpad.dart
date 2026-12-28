@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/scheduler.dart';
 
 enum _Motion { waiting, wheel, zoom, pan }
 
@@ -15,9 +16,14 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
   void Function(bool pinch)? onTransformStart;
   void Function(bool cancelled)? onTransformEnd;
   void Function(double pointsPerSecond)? onWheelEnd;
+  void Function(Offset center)? onWheelStart;
   void Function()? onTouch;
 
   static const _step = 40.0; // logical points per Windows wheel detent
+  static const _unitsPerPoint = 120 / _step;
+  bool smooth = false;
+  int? _scrollFrame;
+  double _units = 0;
   final _points = <int, Offset>{};
   final _origins = <int, Offset>{};
   final _changed = <int>{};
@@ -97,6 +103,10 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
         rightClick(_origins.values.first, _firstGlobal);
       }
       if (_points.length == 1) {
+        if (_scrollFrame != null) {
+          SchedulerBinding.instance.cancelFrameCallbackWithId(_scrollFrame!);
+          _flushScroll();
+        }
         if (_motion == _Motion.zoom || _motion == _Motion.pan) {
           onTransformEnd?.call(_cancelled);
         } else if (!_cancelled && _wheelSpeed != null &&
@@ -128,6 +138,12 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
       final spread = (span - _span).abs();
       if (spread >= 12 && spread > delta.distance * 1.25) {
         _motion = _Motion.zoom;
+      } else if (smooth && _changed.length == 2 &&
+          delta.dy.abs() >= 6 && delta.dy.abs() > delta.dx.abs() &&
+          _points.keys.every((id) =>
+              (_points[id]!.dy - _origins[id]!.dy) * delta.dy.sign >= 3)) {
+        // Two fingers moving together are already deliberate at this distance.
+        _motion = _Motion.wheel;
       } else if (delta.distance >= 10 && _changed.length == 2) {
         _motion = delta.dy.abs() >= delta.dx.abs()
             ? _Motion.wheel
@@ -140,16 +156,26 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
     }
     if (_motion == _Motion.wheel) {
       if (onWheelEnd != null) {
+        if (_wheelSpeed == null) onWheelStart?.call(_center);
         _lastWheel = event.timeStamp;
         _wheelSpeed ??= VelocityTracker.withKind(event.kind);
         _wheelSpeed!.addPosition(_lastWheel, center);
       }
-      if (_remainder * delta.dy < 0) _remainder = 0;
-      _remainder += delta.dy.clamp(-2 * _step, 2 * _step);
-      while (_remainder.abs() >= _step) {
-        final direction = _remainder.sign.toInt();
-        _remainder -= direction * _step;
-        scroll(direction);
+      if (smooth) {
+        // iPadOS reports one move per finger. Send the combined displacement
+        // once per display frame, preserving sub-unit motion between frames.
+        _units += delta.dy.clamp(-2 * _step, 2 * _step) * _unitsPerPoint;
+        _scrollFrame ??= SchedulerBinding.instance.scheduleFrameCallback(
+          (_) => _flushScroll(),
+        );
+      } else {
+        if (_remainder * delta.dy < 0) _remainder = 0;
+        _remainder += delta.dy.clamp(-2 * _step, 2 * _step);
+        while (_remainder.abs() >= _step) {
+          final direction = _remainder.sign.toInt();
+          _remainder -= direction * _step;
+          scroll(direction);
+        }
       }
     } else {
       final zoom = _motion == _Motion.zoom && _span > 1 && span > 1;
@@ -157,6 +183,32 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
     }
     _span = span;
     _center = center;
+  }
+
+  void _flushScroll() {
+    _scrollFrame = null;
+    if (!smooth || _cancelled || !_points.values.every(allowed)) {
+      _units = 0;
+      _cancelled = _ending = true;
+      return;
+    }
+    final amount = _units.truncate();
+    _units -= amount;
+    if (amount != 0) scroll(amount);
+  }
+
+  void _clearScroll() {
+    if (_scrollFrame != null) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(_scrollFrame!);
+      _scrollFrame = null;
+    }
+    _units = 0;
+  }
+
+  @override
+  void dispose() {
+    _clearScroll();
+    super.dispose();
   }
 
   void _remove(int pointer) {
@@ -172,6 +224,7 @@ class RuangTrackpadRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void didStopTrackingLastPointer(int pointer) {
+    _clearScroll();
     _origins.clear();
     resolve(GestureDisposition.rejected);
   }

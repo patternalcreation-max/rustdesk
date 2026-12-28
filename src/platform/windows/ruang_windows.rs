@@ -1,20 +1,22 @@
 //! Remote selection deliberately bypasses the local title-bearing picker.
 use super::{
     super::{Workspace, DESKTOP},
-    identity, physical, selectable, visible, Bounds, EnumWindows, GetForegroundWindow,
-    GetMonitorInfoW, GetWindowLongW, GetWindowRect, Identity, Monitor, MonitorFromWindow, Rect,
-    Session, SetForegroundWindow, Window,
+    identity, physical, selectable, selectable_state, visible, Bounds, EnumWindows,
+    GetForegroundWindow, GetMonitorInfoW, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    Identity, IsIconic, Monitor, MonitorFromWindow, Placement, Rect, Session, SetForegroundWindow,
+    Window,
 };
 use crate::platform::windows::{get_process_executable_path, is_elevated};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    cmp::Reverse,
     mem, thread,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 use winapi::um::winuser::{
-    GWL_EXSTYLE, GWL_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_VISIBLE,
+    ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, SW_RESTORE, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_VISIBLE,
 };
 use windows::Win32::{
     Foundation::{CloseHandle, FILETIME},
@@ -49,6 +51,16 @@ fn application(pid: u32) -> &'static str {
         "winword" => "Word",
         "excel" => "Excel",
         "powerpnt" => "PowerPoint",
+        "devenv" => "Visual Studio",
+        "obsidian" => "Obsidian",
+        "notion" => "Notion",
+        "slack" => "Slack",
+        "discord" => "Discord",
+        "telegram" => "Telegram",
+        "spotify" => "Spotify",
+        "mspaint" => "Paint",
+        "photoshop" => "Photoshop",
+        "resolve" => "DaVinci Resolve",
         _ => "App",
     }
 }
@@ -76,6 +88,17 @@ fn bounds(hwnd: isize) -> Option<Rect> {
         return None;
     }
     r.rect().ok()
+}
+
+fn normal_bounds(hwnd: isize) -> Option<Rect> {
+    let mut placement = Placement {
+        size: mem::size_of::<Placement>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
+        return None;
+    }
+    placement.normal.rect().ok()
 }
 
 fn area(rect: Rect) -> Value {
@@ -147,6 +170,10 @@ struct Card {
     pin: Pin,
     token: String,
     issued: Instant,
+    window_id: String,
+    label: String,
+    minimized: bool,
+    last_active: Option<Instant>,
 }
 
 impl Card {
@@ -174,24 +201,47 @@ impl Shelf {
     }
 
     fn remember(&mut self, pin: Pin) -> String {
-        self.cards.retain(Card::fresh);
-        if let Some(index) = self.cards.iter().position(|c| c.pin == pin) {
-            // Keep earlier entries in this reply valid even when the list is full.
-            let card = self.cards.remove(index);
-            let token = card.token.clone();
-            self.cards.push(card);
-            return token;
-        }
-        if self.cards.len() >= MAX_CARDS {
-            self.cards.remove(0);
-        }
-        let token = Uuid::new_v4().to_string();
-        self.cards.push(Card {
-            pin,
-            token: token.clone(),
-            issued: Instant::now(),
-        });
-        token
+        let app = application(pin.id.pid);
+        self.card(pin, app).token.clone()
+    }
+
+    fn card(&mut self, pin: Pin, app: &str) -> &mut Card {
+        let card = if let Some(index) = self.cards.iter().position(|c| {
+            c.pin.hwnd == pin.hwnd && c.pin.id == pin.id && c.pin.created == pin.created
+        }) {
+            let mut card = self.cards.remove(index);
+            // Display identity survives a monitor move or token expiry. Authority does not.
+            if !card.fresh() || card.pin != pin {
+                card.pin = pin;
+                card.token = Uuid::new_v4().to_string();
+                card.issued = Instant::now();
+            }
+            card
+        } else {
+            if self.cards.len() >= MAX_CARDS {
+                self.cards.remove(0);
+            }
+            let mut ordinal = 1;
+            let label = loop {
+                let label = format!("{app} {ordinal}");
+                if !self.cards.iter().any(|c| c.label == label) {
+                    break label;
+                }
+                ordinal += 1;
+            };
+            Card {
+                pin,
+                token: Uuid::new_v4().to_string(),
+                issued: Instant::now(),
+                window_id: format!("w-{}", Uuid::new_v4()),
+                label,
+                minimized: false,
+                last_active: None,
+            }
+        };
+        let index = self.cards.len();
+        self.cards.push(card);
+        &mut self.cards[index]
     }
 
     fn resolve(&self, token: &str) -> Option<Pin> {
@@ -237,7 +287,7 @@ impl Shelf {
     pub(crate) fn list(&mut self) -> Option<Value> {
         unsafe extern "system" fn visit(hwnd: isize, data: isize) -> i32 {
             let windows = unsafe { &mut *(data as *mut Vec<isize>) };
-            if windows.len() < MAX_CARDS && selectable(hwnd) {
+            if windows.len() < MAX_CARDS && selectable_state(hwnd, unsafe { IsIconic(hwnd) != 0 }) {
                 windows.push(hwnd);
             }
             1
@@ -248,22 +298,38 @@ impl Shelf {
                 return Err(String::new());
             }
             let front = unsafe { GetForegroundWindow() };
-            let mut counts = HashMap::<_, usize>::new();
-            let mut items = Vec::new();
+            let mut ranked = Vec::new();
             for hwnd in handles {
-                let (Some(pin), Some(rect)) = (Pin::inspect(hwnd), bounds(hwnd)) else {
+                let minimized = unsafe { IsIconic(hwnd) != 0 };
+                if !selectable_state(hwnd, minimized) {
+                    continue;
+                }
+                let rect = if minimized {
+                    normal_bounds(hwnd)
+                } else {
+                    bounds(hwnd)
+                };
+                let (Some(pin), Some(rect)) = (Pin::inspect_visible(hwnd), rect) else {
                     continue;
                 };
                 let app = application(pin.id.pid);
-                let index = counts.entry(app).or_default();
-                *index += 1;
-                let token = self.remember(pin);
+                let card = self.card(pin, app);
+                card.minimized = minimized;
+                if front == hwnd {
+                    card.last_active = Some(Instant::now());
+                }
                 let mut item = area(rect);
-                item["label"] = Value::from(format!("{app} {index}"));
+                item["app"] = Value::from(app);
+                item["label"] = Value::from(card.label.as_str());
+                item["windowId"] = Value::from(card.window_id.as_str());
                 item["active"] = Value::from(front == hwnd);
-                item["token"] = Value::from(token);
-                items.push(item);
+                item["minimized"] = Value::from(minimized);
+                item["token"] = Value::from(card.token.as_str());
+                ranked.push((Reverse(card.last_active), item));
             }
+            // Stable sort retains the OS order for windows we have not seen in front.
+            ranked.sort_by_key(|(rank, _)| *rank);
+            let items: Vec<_> = ranked.into_iter().map(|(_, item)| item).collect();
             let (allowed, arranged) = DESKTOP
                 .try_lock()
                 .ok()
@@ -285,9 +351,37 @@ impl Shelf {
         .ok()
     }
 
+    fn restore_minimized(&self, token: &str, current: &impl Fn() -> bool) -> Option<Pin> {
+        let card = self
+            .cards
+            .iter()
+            .find(|c| c.minimized && c.token == token && c.fresh())?;
+        let hwnd = card.pin.hwnd;
+        if !selectable_state(hwnd, true)
+            || Pin::inspect_visible(hwnd)? != card.pin
+            || !current()
+            || unsafe { ShowWindowAsync(hwnd as _, SW_RESTORE) } == 0
+        {
+            return None;
+        }
+        for _ in 0..20 {
+            if !current() {
+                return None;
+            }
+            if unsafe { IsIconic(hwnd) } == 0 {
+                return self.resolve(token);
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        None
+    }
+
     pub(crate) fn activate(&self, token: &str, current: &impl Fn() -> bool) -> Option<Value> {
         physical(|| {
-            let pin = self.resolve(token).ok_or_else(String::new)?;
+            let pin = self
+                .resolve(token)
+                .or_else(|| self.restore_minimized(token, current))
+                .ok_or_else(String::new)?;
             if !current() {
                 return Err(String::new());
             }
@@ -340,7 +434,12 @@ impl Shelf {
             if unsafe { GetForegroundWindow() } != hwnd {
                 return Err(String::new());
             }
-            data["token"] = Value::from(self.remember(pin));
+            let app = application(pin.id.pid);
+            let card = self.card(pin, app);
+            card.last_active = Some(Instant::now());
+            card.minimized = false;
+            data["windowId"] = Value::from(card.window_id.as_str());
+            data["token"] = Value::from(card.token.as_str());
             Ok(data)
         })
         .ok()
@@ -641,6 +740,26 @@ mod tests {
         a.cards[0].issued -= TOKEN_TTL;
         assert!(a.resolve(&token).is_none());
         assert_ne!(token, a.remember(pin(0, 1)));
+    }
+
+    #[test]
+    fn ruang_window_labels_survive_reordering_and_action_token_expiry() {
+        let mut shelf = Shelf::new();
+        let first = shelf.card(pin(1, 1), "Chrome");
+        let (id, label, token) = (
+            first.window_id.clone(),
+            first.label.clone(),
+            first.token.clone(),
+        );
+        assert_eq!(label, "Chrome 1");
+        assert_eq!(shelf.card(pin(2, 1), "Chrome").label, "Chrome 2");
+        shelf.cards[0].issued -= TOKEN_TTL;
+        let again = shelf.card(pin(1, 1), "Chrome");
+        assert_eq!(again.window_id, id);
+        assert_eq!(again.label, label);
+        assert_ne!(again.token, token);
+        assert!(Uuid::parse_str(&id).is_err());
+        assert_ne!(Shelf::new().card(pin(1, 1), "Chrome").window_id, id);
     }
 
     #[test]

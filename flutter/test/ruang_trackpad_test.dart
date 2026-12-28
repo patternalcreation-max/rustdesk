@@ -1,12 +1,23 @@
+import 'dart:async';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_selection.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart' show RxBool;
 
 class _Input extends Fake implements InputModel {
   final clicks = <MouseButtons>[];
+  final presses = <String>[];
+  @override
+  final relativeMouseMode = RxBool(false);
+  @override
+  Future<void> sendMouse(String type, MouseButtons button) async {
+    expect(button, MouseButtons.left);
+    presses.add(type);
+  }
   final wheel = <int>[];
   bool sendDown = true, sendUp = true;
   @override
@@ -47,7 +58,7 @@ class _Input extends Fake implements InputModel {
 
 class _Peer extends Fake implements FfiModel {
   @override
-  bool get touchMode => false;
+  bool touchMode = false;
   @override
   bool get isPeerAndroid => false;
   @override
@@ -55,12 +66,27 @@ class _Peer extends Fake implements FfiModel {
 }
 
 class _Cursor extends Fake implements CursorModel {
+  Completer<bool>? moveGate;
+  final positions = <Offset>[];
+  Offset motion = Offset.zero;
+  @override
+  void trySetRemoteWindowCoords() {}
+  @override
+  void clearRemoteWindowCoords() {}
+  @override
+  Future<void> updatePan(Offset delta, Offset point, bool touchMode) async {
+    motion += delta;
+  }
   @override
   bool shouldBlock(double x, double y) => false;
   @override
   bool isInRemoteRect(Offset pos) => true;
   @override
-  Future<bool> move(double x, double y) async => true;
+  Future<bool> move(double x, double y) async {
+    positions.add(Offset(x, y));
+    if (moveGate != null) return moveGate!.future;
+    return true;
+  }
 }
 
 class _View extends Fake implements CanvasModel {
@@ -85,9 +111,9 @@ class _Session extends Fake implements FFI {
   @override
   final _Input inputModel = _Input();
   @override
-  final cursorModel = _Cursor();
+  final _Cursor cursorModel = _Cursor();
   @override
-  final ffiModel = _Peer();
+  final _Peer ffiModel = _Peer();
   @override
   final _View canvasModel = _View();
 }
@@ -98,8 +124,10 @@ void main() {
   final primary = <List<MouseButtons>>[];
   var allowed = true;
   const start = Offset(200, 180);
-  Future<void> show(WidgetTester tester) async {
+  Future<void> show(WidgetTester tester,
+      {bool fast = false, bool direct = false, RuangSelection? assist}) async {
     session = _Session();
+    session.ffiModel.touchMode = direct;
     input = session.inputModel;
     primary.clear();
     allowed = true;
@@ -107,6 +135,8 @@ void main() {
       MaterialApp(
         home: RawTouchGestureDetectorRegion(
           ffi: session,
+          ruangFastTaps: fast,
+          ruangSelection: assist,
           trackpadAllowed: () => allowed,
           onPrimaryClick: () => primary.add(input.clicks.toList()),
           child: Container(color: Colors.grey),
@@ -114,6 +144,224 @@ void main() {
       ),
     );
   }
+
+  for (final direct in [false, true]) {
+    Future<TestGesture> beginDrag(WidgetTester t, RuangSelection assist) async {
+      await show(t, fast: true, direct: direct, assist: assist);
+      if (!direct) {
+        await t.tapAt(start);
+        await t.pump(const Duration(milliseconds: 75));
+      }
+      final drag = await t.startGesture(start);
+      await drag.moveBy(const Offset(40, 0));
+      await drag.moveBy(const Offset(16, 0));
+      await t.pump();
+      expect(input.presses, ['down']);
+      expect(assist.active, isTrue);
+      return drag;
+    }
+
+    testWidgets('83 regrip twice without jumps, clicks or release (direct=$direct)', (t) async {
+      final assist = RuangSelection();
+      final first = await beginDrag(t, assist);
+      final finger = await t.startGesture(const Offset(460, 320));
+      await t.pump();
+      expect(find.byKey(const ValueKey('ruang-selection-held')), findsOneWidget);
+      await first.moveBy(const Offset(12, 0));
+      await first.up();
+      await t.pump(const Duration(milliseconds: 700));
+      expect(input.presses, ['down']);
+      final before = session.cursorModel.motion;
+      final positions = session.cursorModel.positions.length;
+      await finger.moveBy(const Offset(2, 1));
+      expect(session.cursorModel.motion, before);
+      for (var i = 0; i < 2; i++) {
+        final next = await t.startGesture(const Offset(90, 85));
+        await t.pump();
+        expect(session.cursorModel.motion, before + Offset(20.0 * i, 0));
+        await next.moveBy(const Offset(20, 0));
+        await next.up();
+        await t.pump();
+        expect(input.presses, ['down']);
+      }
+      expect(session.cursorModel.positions.length, positions);
+      expect(session.cursorModel.motion, before + const Offset(40, 0));
+      await finger.up();
+      expect(input.presses, ['down', 'up']);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.clicks.length, direct ? 0 : 1);
+      expect(input.wheel, isEmpty);
+      expect(primary, isEmpty);
+      expect(assist.active, isFalse);
+      expect(find.byKey(const ValueKey('ruang-selection-held')), findsNothing);
+    });
+
+    testWidgets('83 supporting finger leaves first, drag still works (direct=$direct)', (t) async {
+      final assist = RuangSelection();
+      final first = await beginDrag(t, assist);
+      final finger = await t.startGesture(const Offset(400, 300));
+      await finger.up();
+      await first.moveBy(const Offset(20, 0));
+      expect(input.presses, ['down']);
+      await first.up();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.presses, ['down', 'up']);
+      expect(input.clicks.length, direct ? 0 : 1);
+    });
+
+    testWidgets('83 second finger takes over, palm cannot latch (direct=$direct)', (t) async {
+      final assist = RuangSelection();
+      final first = await beginDrag(t, assist);
+      final finger = await t.startGesture(const Offset(400, 300));
+      final palm = await t.startGesture(const Offset(500, 200));
+      await first.up();
+      final before = session.cursorModel.motion;
+      await finger.moveBy(const Offset(9, 0));
+      await finger.moveBy(const Offset(12, 0));
+      expect(session.cursorModel.motion, before + const Offset(12, 0));
+      await finger.up();
+      expect(input.presses, ['down','up']);
+      await palm.up();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.presses, ['down','up']);
+      expect(input.wheel, isEmpty);
+    });
+
+    for (final reason in ['cancel','interrupt','permission','dispose']) {
+      testWidgets('83 release exactly once on $reason (direct=$direct)', (t) async {
+        final assist = RuangSelection();
+        final first = await beginDrag(t, assist);
+        final finger = await t.startGesture(const Offset(400, 300));
+        await t.pump();
+        if (reason == 'cancel') {
+          await finger.cancel();
+        } else if (reason == 'interrupt') {
+          assist.cancel();
+          assist.cancel();
+        } else if (reason == 'permission') {
+          allowed = false;
+          await finger.moveBy(const Offset(0, 15));
+        } else {
+          await t.pumpWidget(const SizedBox.shrink());
+        }
+        expect(input.presses, ['down', 'up']);
+        await first.up();
+        if (reason != 'cancel') await finger.up();
+        await t.pump(const Duration(milliseconds: 400));
+        expect(input.presses, ['down', 'up']);
+        expect(assist.active, isFalse);
+      });
+    }
+
+    testWidgets('82 immediate release and double tap (direct=$direct)', (t) async {
+      await show(t, fast: true, direct: direct, assist: RuangSelection());
+      await t.tapAt(start);
+      await t.pump();
+      expect(input.clicks, [MouseButtons.left]);
+      await t.pump(const Duration(milliseconds: 85));
+      await t.tapAt(start + const Offset(4, 1));
+      await t.pump();
+      expect(input.clicks, [MouseButtons.left, MouseButtons.left]);
+      if (direct) expect(session.cursorModel.positions.toSet(), {start});
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.clicks, hasLength(2));
+      expect(primary, isEmpty);
+      await t.tapAt(start);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(primary.single, hasLength(3));
+    });
+  }
+
+  testWidgets('82 trackpad second touch can drag or hold then drag', (t) async {
+    await show(t, fast: true);
+    for (final hold in [false, true]) {
+      await t.tapAt(start);
+      await t.pump(const Duration(milliseconds: 85));
+      final drag = await t.startGesture(start);
+      if (hold) await t.pump(const Duration(milliseconds: 350));
+      await drag.moveBy(const Offset(36, 0));
+      await t.pump();
+      expect(input.presses, ['down']);
+      await drag.moveBy(const Offset(10, 0));
+      if (hold) {
+        await drag.cancel();
+      } else {
+        await drag.up();
+      }
+      await t.pump(const Duration(milliseconds: 400));
+      expect(input.presses, ['down', 'up']);
+      expect(input.clicks, [MouseButtons.left]);
+      expect(session.cursorModel.motion.dx, greaterThan(0));
+      expect(primary, isEmpty);
+      input.clicks.clear();
+      input.presses.clear();
+      session.cursorModel.motion = Offset.zero;
+    }
+  });
+
+  testWidgets('82 direct swipe drags and long press only right clicks', (t) async {
+    await show(t, fast: true, direct: true);
+    final drag = await t.startGesture(start);
+    await drag.moveBy(const Offset(40, 0));
+    await drag.moveBy(const Offset(20, 0));
+    await t.pump();
+    await drag.up();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(input.presses, ['down', 'up']);
+    expect(input.clicks, isEmpty);
+    await t.longPressAt(start);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(input.clicks, [MouseButtons.right]);
+    expect(primary, isEmpty);
+  });
+
+  testWidgets('82 lift during pending cursor move never leaves a button down', (t) async {
+    await show(t, fast: true, direct: true);
+    final gate = session.cursorModel.moveGate = Completer<bool>();
+    final drag = await t.startGesture(start);
+    await t.pump(const Duration(milliseconds: 125));
+    await drag.moveBy(const Offset(44, 0));
+    await drag.moveBy(const Offset(16, 0));
+    await drag.up();
+    gate.complete(true);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(input.presses, isEmpty);
+    expect(input.clicks, isEmpty);
+  });
+
+  testWidgets('82 consecutive direct drags release each button exactly once', (t) async {
+    await show(t, fast: true, direct: true);
+    for (var i = 0; i < 2; i++) {
+      final drag = await t.startGesture(start);
+      await drag.moveBy(const Offset(40, 0));
+      await drag.moveBy(const Offset(20, 0));
+      await t.pump();
+      await drag.up();
+      await t.pump(const Duration(milliseconds: 60));
+    }
+    expect(input.presses, ['down', 'up', 'down', 'up']);
+    expect(input.clicks, isEmpty);
+    await t.pump(const Duration(milliseconds: 400));
+  });
+
+  testWidgets('82 cancelled, blocked and multi-finger taps never send left', (t) async {
+    await show(t, fast: true, direct: true, assist: RuangSelection());
+    final a = await t.startGesture(start);
+    await a.cancel();
+    final b = await t.startGesture(start);
+    allowed = false;
+    await b.up();
+    final denied = await t.startGesture(start);
+    allowed = true;
+    await denied.up();
+    final c = await t.startGesture(start);
+    final d = await t.startGesture(start + const Offset(68, 0));
+    await c.up();
+    await d.up();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(input.clicks, [MouseButtons.right]);
+    expect(primary, isEmpty);
+  });
 
   testWidgets('overlapping tap sends one right click on last lift', (t) async {
     await show(t);
@@ -239,7 +487,7 @@ void main() {
   }
 
   testWidgets('pinch and horizontal pan stay local', (t) async {
-    await show(t);
+    await show(t, fast: true, direct: true, assist: RuangSelection());
     for (final pinch in [true, false]) {
       final a = await t.startGesture(start);
       final b = await t.startGesture(start + const Offset(0, 90));

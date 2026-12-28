@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart' show Worker, ever, everAll;
 
@@ -14,6 +15,7 @@ import '../../common/widgets/toolbar.dart' show allowDisplaySwitchInPrivacyMode;
 import '../../models/model.dart';
 import '../../models/ruang_presentation.dart';
 import '../../models/tablet_viewport.dart';
+import 'ruang_app_icon.dart';
 import 'ruang_display_map.dart';
 import 'ruang_dock.dart' show dockLabel;
 import 'ruang_trackpad.dart';
@@ -22,9 +24,13 @@ part 'ruang_overview.dart';
 
 class RuangApp {
   const RuangApp(
-      {required this.token, required this.label, required this.display});
+      {required this.token, required this.label, required this.display,
+      this.windowId, this.minimized = false});
 
   final String token, label;
+  // Presentation identity only. The host accepts only a current action token.
+  final String? windowId;
+  final bool minimized;
   final int display;
 }
 
@@ -36,6 +42,7 @@ class RuangNavigation extends ChangeNotifier {
   RuangNavigation(
     this._ffi, {
     required this.onSuspend,
+    this.onInterrupt,
     this.onPresented,
     this.canPreview,
     this.scrollMomentum = false,
@@ -50,8 +57,7 @@ class RuangNavigation extends ChangeNotifier {
       _ffi.ffiModel.waitForFirstImage,
     ], (_) => _sync());
     _privacyEvents = ever(PrivacyModeState.find(_ffi.id), (_) {
-      _inputEpoch++;
-      _motion = null;
+      interruptInput();
       _panel = _Panel.desktop;
       clearPreviews();
     });
@@ -59,6 +65,7 @@ class RuangNavigation extends ChangeNotifier {
 
   final FFI _ffi;
   final VoidCallback onSuspend;
+  final VoidCallback? onInterrupt;
   final ValueChanged<int>? onPresented;
   final bool Function()? canPreview;
   late final Worker _displayEvents, _privacyEvents;
@@ -97,6 +104,21 @@ class RuangNavigation extends ChangeNotifier {
     final privacy = PrivacyModeState.find(_ffi.id);
     return privacy.value.isEmpty ||
         allowDisplaySwitchInPrivacyMode(_pi, privacy.value);
+  }
+
+  // Keep the shortcut predictable even with three or more monitors. The map
+  // still offers every display. Recheck live bounds in case one was unplugged.
+  int? get nextDisplay {
+    if (blocked || !canSwitch || !_ffi.ffiModel.keyboard ||
+        _ffi.ffiModel.viewOnly || _ffi.ffiModel.waitForFirstImage.value ||
+        _active != _pi.currentDisplay || !_screens.containsKey(_active)) {
+      return null;
+    }
+    final target = _active == 1 ? 0 : 1;
+    return _screens.containsKey(target) &&
+            _screens[target] == _pi.getDisplayRect(target)
+        ? target
+        : null;
   }
 
   Map<int, Rect> get _visibleScreens => canSwitch
@@ -158,17 +180,24 @@ class RuangNavigation extends ChangeNotifier {
     }
   }
 
-  void _suspend() {
+  void interruptInput() {
     stopMomentum();
     _inputEpoch++;
+    onInterrupt?.call();
     _motion = null;
     _edge = null;
     _mapHint = false;
+  }
+
+  void _suspend() {
+    interruptInput();
     onSuspend();
   }
 
   void openMap() => _open(_Panel.map);
   void openApps() => _open(_Panel.apps);
+
+  void suspendForAppSwitch() => _suspend();
 
   void _open(_Panel panel) {
     if (_disposed || pending || _screens.isEmpty) return;
@@ -438,9 +467,13 @@ class RuangNavigation extends ChangeNotifier {
     if (!_disposed && (map || edge != null)) notifyListeners();
   }
 
+  Ticker? _smoothMomentum;
+
   void stopMomentum() {
-    if (_momentum == null) return;
-    _momentum!.cancel();
+    if (_momentum == null && _smoothMomentum == null) return;
+    _smoothMomentum?.dispose();
+    _smoothMomentum = null;
+    _momentum?.cancel();
     _momentum = null;
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_stopOnPointer);
   }
@@ -451,6 +484,41 @@ class RuangNavigation extends ChangeNotifier {
         event is PointerPanZoomStartEvent) {
       stopMomentum();
     }
+  }
+
+  void smoothWheelEnd(double velocity) {
+    stopMomentum();
+    if (_disposed ||
+        !scrollMomentum ||
+        blocked ||
+        !velocity.isFinite ||
+        velocity.abs() < 800) return;
+    // Match the old five-detent cap. Integrate the curve by elapsed time so
+    // a 120 Hz display travels exactly as far as one running at 60 Hz.
+    final travel = (velocity * 120 / 550).clamp(-600.0, 600.0);
+    var sent = 0;
+    var previous = Duration.zero;
+    final epoch = inputEpoch;
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_stopOnPointer);
+    _smoothMomentum = Ticker((elapsed) {
+      if (_ffi.closed ||
+          blocked ||
+          !scrollMomentum ||
+          epoch != inputEpoch ||
+          !_ffi.ffiModel.keyboard ||
+          _ffi.ffiModel.viewOnly ||
+          _ffi.ffiModel.waitForFirstImage.value ||
+          elapsed - previous > const Duration(milliseconds: 50)) {
+        stopMomentum();
+        return;
+      }
+      previous = elapsed;
+      final r = 1.0 - math.min(1.0, elapsed.inMicroseconds / 218000);
+      final total = (travel * (1 - r * r * r)).round();
+      if (sent != total) _ffi.inputModel.scrollPrecise(total - sent);
+      sent = total;
+      if (r == 0) stopMomentum();
+    })..start();
   }
 
   void wheelEnd(double velocity) {
@@ -475,6 +543,7 @@ class RuangNavigation extends ChangeNotifier {
 
   void clear() {
     _inputEpoch++;
+    onInterrupt?.call();
     if (!_disposed && (pending || _ffi.ffiModel.waitForFirstImage.value)) {
       _active = -1;
     }

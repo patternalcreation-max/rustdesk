@@ -1,7 +1,11 @@
 //! One bounded, lazily started desktop worker per authorized connection.
 //! Markers pass through RustDesk's existing input queue, never a UI broadcast.
+#[path = "ruang_image.rs"]
+mod crop;
 #[path = "ruang_focus.rs"]
 mod focus;
+#[path = "ruang_copy.rs"]
+mod selection;
 
 use super::layout::windows::Shelf;
 use crate::{
@@ -14,7 +18,7 @@ use serde_json::{json, Value};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{sync_channel, SyncSender},
+        mpsc::{sync_channel, RecvTimeoutError, SyncSender},
         Arc,
     },
     thread,
@@ -88,6 +92,27 @@ enum Request {
         field: String,
         text: String,
     },
+    Copy {
+        id: u64,
+    },
+    ReadCopy {
+        id: u64,
+        ticket: String,
+        index: usize,
+    },
+    Image {
+        id: u64,
+        upload: String,
+        index: usize,
+        size: usize,
+        data: String,
+    },
+    ImagePaste {
+        id: u64,
+        upload: String,
+        token: Option<String>,
+        field: Option<String>,
+    },
     Arrange {
         id: u64,
         tokens: Vec<String>,
@@ -103,7 +128,7 @@ impl Request {
             return None;
         }
         let request: Self = serde_json::from_str(raw).ok()?;
-        if raw.len() > 1024 && !matches!(request, Self::Insert { .. }) {
+        if raw.len() > 1024 && !matches!(request, Self::Insert { .. } | Self::Image { .. }) {
             return None;
         }
         let valid = |token: &str| uuid::Uuid::parse_str(token).is_ok();
@@ -137,6 +162,32 @@ impl Request {
                         .chars()
                         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
             }
+            Self::Copy { .. } => true,
+            Self::ReadCopy { ticket, index, .. } => valid(ticket) && *index < selection::MAX_CHUNKS,
+            Self::Image {
+                upload,
+                index,
+                size,
+                data,
+                ..
+            } => {
+                valid(upload)
+                    && crop::chunk_len(*index, *size)
+                        .is_some_and(|n| data.len() == n.div_ceil(3) * 4)
+            }
+            Self::ImagePaste {
+                upload,
+                token,
+                field,
+                ..
+            } => {
+                valid(upload)
+                    && match (token, field) {
+                        (Some(t), Some(f)) => valid(t) && valid(f),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
             Self::Arrange {
                 tokens,
                 share,
@@ -161,6 +212,10 @@ impl Request {
             Self::Foreground { id } => ("foreground", *id),
             Self::Adapt { id, .. } => ("adapt", *id),
             Self::Insert { id, .. } => ("insert", *id),
+            Self::Copy { id } => ("copy", *id),
+            Self::ReadCopy { id, .. } => ("readcopy", *id),
+            Self::Image { id, .. } => ("image", *id),
+            Self::ImagePaste { id, .. } => ("imagepaste", *id),
             Self::Arrange { id, .. } => ("arrange", *id),
         }
     }
@@ -193,6 +248,7 @@ impl Click {
 struct Job {
     request: Request,
     start: Instant,
+    clipboard_epoch: u64,
     click: Option<(i32, i32)>,
 }
 
@@ -202,6 +258,13 @@ pub(crate) struct Marker {
 }
 
 impl Marker {
+    pub(crate) fn reads_clipboard(&self) -> bool {
+        matches!(
+            self.job.request,
+            Request::Copy { .. } | Request::ReadCopy { .. }
+        )
+    }
+
     pub(crate) fn dispatch(mut self, click: &mut Click) {
         if matches!(self.job.request, Request::Focus { field: None, .. }) {
             self.job.click = click.take();
@@ -217,20 +280,39 @@ impl Marker {
 struct Gate {
     revoked: AtomicBool,
     clipboard: AtomicBool,
+    clipboard_epoch: AtomicU64,
     focus: AtomicU64,
 }
 
 impl Gate {
+    fn set_clipboard(&self, enabled: bool) {
+        if self.clipboard.swap(enabled, Ordering::AcqRel) && !enabled {
+            self.clipboard_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn valid(&self, job: &Job) -> bool {
         if self.revoked.load(Ordering::Acquire) {
             return false;
         }
+        let clipboard = || {
+            self.clipboard.load(Ordering::Acquire)
+                && self.clipboard_epoch.load(Ordering::Acquire) == job.clipboard_epoch
+        };
         match job.request {
             Request::Focus { id, .. } => {
                 self.focus.load(Ordering::Acquire) == id && job.start.elapsed() < FOCUS_TIMEOUT
             }
-            Request::Insert { id, .. } => {
-                self.clipboard.load(Ordering::Acquire)
+            Request::Copy { id } => {
+                clipboard()
+                    && self.focus.load(Ordering::Acquire) == id
+                    && job.start.elapsed() < Duration::from_secs(5)
+            }
+            Request::Image { .. } | Request::ReadCopy { .. } => {
+                clipboard() && job.start.elapsed() < DESKTOP_TIMEOUT
+            }
+            Request::Insert { id, .. } | Request::ImagePaste { id, .. } => {
+                clipboard()
                     && self.focus.load(Ordering::Acquire) == id
                     && job.start.elapsed() < INSERT_TIMEOUT
             }
@@ -257,7 +339,22 @@ impl Worker {
         let result = thread::Builder::new().name("ruang".into()).spawn(move || {
             let mut shelf = Shelf::new();
             let mut focus = focus::Focus::new();
-            while let Ok(Some(job)) = receiver.recv() {
+            let mut image = crop::Upload::default();
+            let mut copy = selection::Transfer::default();
+            loop {
+                // An abandoned upload must expire even on an otherwise idle connection.
+                let epoch = || gate.clipboard_epoch.load(Ordering::Acquire);
+                let pending_copy = copy.pending(epoch(), Instant::now());
+                let next = if image.pending(epoch(), Instant::now()) || pending_copy {
+                    match receiver.recv_timeout(Duration::from_millis(250)) {
+                        Ok(item) => item,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    receiver.recv().ok().flatten()
+                };
+                let Some(job) = next else { break };
                 if gate.revoked.load(Ordering::Acquire) {
                     break;
                 }
@@ -292,6 +389,38 @@ impl Worker {
                         } => focus.insert(&mut shelf, token, field, text, &current, || {
                             gate.valid(&job)
                         }),
+                        Request::Copy { .. } => {
+                            copy.start(job.clipboard_epoch, &mut focus, &mut shelf, &current)
+                        }
+                        Request::ReadCopy { ticket, index, .. } => {
+                            copy.read(job.clipboard_epoch, ticket, *index)
+                        }
+                        Request::Image {
+                            upload,
+                            index,
+                            size,
+                            data,
+                            ..
+                        } => image
+                            .push(job.clipboard_epoch, upload, *index, *size, data)
+                            .map(|_| json!({"index":index})),
+                        Request::ImagePaste {
+                            upload,
+                            token,
+                            field,
+                            ..
+                        } => image
+                            .take(job.clipboard_epoch, upload)
+                            .filter(|_| current())
+                            .and_then(|pixels| {
+                                focus.image_paste(
+                                    &mut shelf,
+                                    token.as_deref(),
+                                    field.as_deref(),
+                                    pixels,
+                                    &current,
+                                )
+                            }),
                         Request::Arrange {
                             tokens,
                             share,
@@ -351,6 +480,7 @@ impl Drop for Worker {
 pub(crate) struct Host {
     last: u64,
     worker: Option<Worker>,
+    clipboard_revoked: Option<Instant>,
 }
 
 impl Host {
@@ -362,14 +492,30 @@ impl Host {
     ) -> Option<Marker> {
         let request = Request::parse(raw, self.last)?;
         self.last = request.header().1;
-        if matches!(request, Request::Insert { .. }) && !clipboard {
-            return None;
+        if !clipboard {
+            self.revoke_clipboard();
+            if matches!(
+                request,
+                Request::Insert { .. }
+                    | Request::Image { .. }
+                    | Request::ImagePaste { .. }
+                    | Request::Copy { .. }
+                    | Request::ReadCopy { .. }
+            ) {
+                return None;
+            }
         }
         if self.worker.is_none() {
             self.worker = Worker::start(reply);
         }
         let worker = self.worker.as_ref()?;
-        let focus = if matches!(request, Request::Focus { .. } | Request::Insert { .. }) {
+        let focus = if matches!(
+            request,
+            Request::Focus { .. }
+                | Request::Insert { .. }
+                | Request::ImagePaste { .. }
+                | Request::Copy { .. }
+        ) {
             self.last
         } else {
             0
@@ -378,7 +524,7 @@ impl Host {
         if !matches!(request, Request::Foreground { .. }) {
             worker.gate.focus.store(focus, Ordering::Release);
         }
-        worker.gate.clipboard.store(clipboard, Ordering::Release);
+        worker.gate.set_clipboard(clipboard);
         // Bound markers even if RustDesk's ordinary input queue is backed up.
         if Arc::strong_count(&worker.sender) > QUEUE_LIMIT {
             return None;
@@ -388,6 +534,7 @@ impl Host {
             job: Job {
                 request,
                 start: Instant::now(),
+                clipboard_epoch: worker.gate.clipboard_epoch.load(Ordering::Acquire),
                 click: None,
             },
         })
@@ -399,16 +546,30 @@ impl Host {
         }
     }
 
-    pub(crate) fn revoke_clipboard(&self) {
+    pub(crate) fn revoke_clipboard(&mut self) {
+        self.clipboard_revoked = Some(Instant::now());
         if let Some(worker) = &self.worker {
-            worker.gate.clipboard.store(false, Ordering::Release);
+            worker.gate.set_clipboard(false);
         }
     }
 
-    pub(crate) fn accepts_reply(&self, sent: Instant) -> bool {
-        self.worker
+    pub(crate) fn accepts_reply(&self, sent: Instant, payload: &str, can_copy: bool) -> bool {
+        if !self
+            .worker
             .as_ref()
             .is_some_and(|worker| sent >= worker.started)
+        {
+            return false;
+        }
+        // Revocation can race a completed reply already waiting in the network queue.
+        if can_copy && !self.clipboard_revoked.is_some_and(|when| sent <= when) {
+            return true;
+        }
+        #[derive(Deserialize)]
+        struct Header<'a> {
+            op: &'a str,
+        }
+        serde_json::from_str::<Header>(payload).is_ok_and(|h| !matches!(h.op, "copy" | "readcopy"))
     }
 
     pub(crate) fn revoke(&mut self) {
@@ -520,6 +681,87 @@ mod tests {
             json!({"op":"focus","id":100,"ok":false,"state":"unknown"})
         );
         assert!(rx_b.try_recv().is_err());
+    }
+
+    #[test]
+    fn ruang_copy_is_explicit_and_cannot_outlive_clipboard_permission() {
+        let mut host = Host::default();
+        let copy = r#"{"op":"copy","id":1}"#;
+        assert!(host.request(copy, false, |_, _| false).is_none());
+        for invalid in [
+            r#"{"op":"copy","id":2,"clipboard":true}"#,
+            r#"{"op":"readcopy","id":2,"index":0}"#,
+            r#"{"op":"readcopy","id":2,"ticket":"not-a-ticket","index":0}"#,
+        ] {
+            assert!(Request::parse(invalid, 1).is_none());
+        }
+        let copy = host
+            .request(r#"{"op":"copy","id":2}"#, true, |_, _| false)
+            .unwrap();
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        assert!(copy.reads_clipboard() && gate.valid(&copy.job));
+        let packet =
+            json!({"op":"readcopy","id":3,"ticket":uuid::Uuid::new_v4().to_string(),"index":0});
+        let read = host
+            .request(&packet.to_string(), true, |_, _| false)
+            .unwrap();
+        assert!(read.reads_clipboard() && gate.valid(&read.job));
+        let sent = read.job.start;
+        let payload = r#"{"op":"readcopy","id":3,"ok":true,"data":"QUJD"}"#;
+        assert!(host.accepts_reply(sent, payload, true));
+        assert!(!host.accepts_reply(sent, payload, false));
+        host.revoke_clipboard();
+        assert!(!gate.valid(&read.job));
+        assert!(!host.accepts_reply(sent, payload, true));
+    }
+
+    #[test]
+    fn ruang_image_shape_permissions_and_revocation() {
+        let upload = uuid::Uuid::new_v4().to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        let field = uuid::Uuid::new_v4().to_string();
+        let packet = json!({
+            "op":"image", "id":1, "upload":upload, "index":0,
+            "size":45000, "data":crate::encode64(vec![0; 45000])
+        });
+        let raw = packet.to_string();
+        assert!(Request::parse(&raw, 0).is_some());
+        assert!(Request::parse(&raw, 1).is_none());
+        for (key, value) in [
+            ("upload", json!("unknown")),
+            ("index", json!(1)),
+            ("index", json!(-1)),
+            ("size", json!(8 * 1024 * 1024 + 1)),
+            ("data", json!("abcd")),
+            ("file", json!("extra")),
+        ] {
+            let mut malformed = packet.clone();
+            malformed[key] = value;
+            assert!(Request::parse(&malformed.to_string(), 0).is_none());
+        }
+        let mut paste = json!({"op":"imagepaste", "id":2, "upload":upload});
+        assert!(Request::parse(&paste.to_string(), 1).is_some());
+        paste["token"] = json!(token);
+        assert!(Request::parse(&paste.to_string(), 1).is_none());
+        paste["field"] = json!(field);
+        let target = paste.to_string();
+        assert!(Request::parse(&target, 1).is_some());
+        let mut denied = Host::default();
+        assert!(denied.request(&raw, false, |_, _| false).is_none());
+        assert!(denied.request(&target, false, |_, _| false).is_none());
+        assert!(denied.worker.is_none());
+
+        let mut host = Host::default();
+        let chunk = host.request(&raw, true, |_, _| false).unwrap();
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        assert!(gate.valid(&chunk.job));
+        host.revoke_clipboard();
+        assert!(!gate.valid(&chunk.job));
+        let image = host.request(&target, true, |_, _| false).unwrap();
+        assert!(!gate.valid(&chunk.job));
+        assert!(gate.valid(&image.job));
+        host.cancel_focus();
+        assert!(!gate.valid(&image.job));
     }
 
     #[test]

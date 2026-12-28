@@ -170,6 +170,7 @@ class _CapturePanelState extends State<_CapturePanel> {
     final size = Size(image.width.toDouble(), image.height.toDouble());
     final source = _selection ?? (Offset.zero & size);
     final png = _png;
+    final pc = owner.stageImage != null && owner.canStageImage?.call() == true;
     final title = png == null
         ? dockLabel('Drag to crop', 'Seret untuk memotong')
         : dockLabel('Preview PNG', 'Pratinjau PNG');
@@ -224,10 +225,17 @@ class _CapturePanelState extends State<_CapturePanel> {
         ),
         const SizedBox(height: 8),
         if (_message != null) _notice(_message!),
+        if (pc && png != null && png.length > RuangImagePaste.maxBytes)
+          _notice(dockLabel('Choose a smaller crop for PC (8 MiB max).',
+              'Pilih area lebih kecil untuk PC (maks. 8 MiB).')),
         if (_busy)
           const LinearProgressIndicator()
         else
-          Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(context).height * 0.4),
+            child: SingleChildScrollView(
+              child: Wrap(alignment: WrapAlignment.end, spacing: 8, children: [
             TextButton(
               onPressed: () => setState(() {
                 if (png != null) {
@@ -252,7 +260,7 @@ class _CapturePanelState extends State<_CapturePanel> {
               TextButton(
                   onPressed: () => _act('sharePng', source),
                   child: Text(dockLabel('Share', 'Bagikan'))),
-              FilledButton(
+              OutlinedButton(
                 onPressed: owner.canTransfer() && !owner.transferring
                     ? () {
                         if (_valid) setState(() => _drop = true);
@@ -260,8 +268,22 @@ class _CapturePanelState extends State<_CapturePanel> {
                     : null,
                 child: const Text('Quick Drop'),
               ),
+              if (pc && png.length <= RuangImagePaste.maxBytes)
+                FilledButton(
+                  onPressed: () {
+                    if (_valid && owner.canStageImage?.call() == true &&
+                        owner.stageImage!(png)) {
+                      owner._dismiss();
+                    } else if (mounted) {
+                      setState(() => _message = dockLabel(
+                          'Check PC clipboard permission.',
+                          'Periksa izin clipboard PC.'));
+                    }
+                  },
+                  child: Text(dockLabel('Paste on PC…', 'Tempel di PC…')),
+                ),
             ],
-          ]),
+          ]))),
       ]),
       close: owner._dismiss,
       wide: true,

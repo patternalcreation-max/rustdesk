@@ -36,13 +36,19 @@ import '../widgets/custom_scale_widget.dart';
 import '../../models/tablet_viewport.dart' show RuangView;
 import '../widgets/ruang_link.dart';
 import '../widgets/ruang_app_fit.dart';
+import '../widgets/ruang_app_bar.dart';
+import '../widgets/ruang_quick_apps.dart';
+import '../../models/ruang_presentation.dart';
 import '../widgets/ruang_edge.dart';
 import '../widgets/ruang_keyboard_input.dart';
+import '../widgets/ruang_image_paste.dart';
 import '../widgets/ruang_materials.dart';
 import '../widgets/ruang_navigation.dart';
+import '../widgets/ruang_selection.dart';
 import '../widgets/ruang_quality.dart';
 
 part 'ruang_session.dart';
+part 'ruang_bar_session.dart';
 
 final initText = '1' * 1024;
 
@@ -126,6 +132,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // The mobile Overlay retains its initial entry. Rebuild the input field
   // explicitly, even when the desktop is still and the dock stays hidden.
   final _editing = ValueNotifier(false);
+  final _interactionPrefs = ValueNotifier(0);
   bool get _showEdit => _editing.value;
   set _showEdit(bool value) => _editing.value = value;
 
@@ -137,6 +144,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   bool _trackpadAllowed() =>
         mounted &&
+        !_barPaused &&
+        !_roomBlocked &&
         !gFFI.closed &&
         gFFI.id == widget.id &&
         gFFI.ffiModel.isPeerWindows &&
@@ -168,6 +177,25 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   final _sync = RuangSync();
   bool _room = false, _localBusy = false, _permitted = false;
   bool _autoKeyboard = true, _follow = true, _rotatePair = false;
+  bool _fastTaps = true, _smoothScroll = true, _appBar = true;
+  bool _assistSelection = true;
+  final _selection = RuangSelection();
+  bool _fitChosen = false, _canResize = false, _readingApps = false;
+  bool _barPaused = false;
+  bool _barOnTop = false, _keyboardBar = false;
+  bool _checkingChatKey = false;
+  bool _railCollapsed = false, _restoring = false;
+  final _localShield = RuangLocalShield();
+  double _barDrag = 0;
+  Timer? _barRelease, _toggleLock, _lastPickTimer, _afterPasteTimer;
+  String? _lastPick;
+  _RuangSource? _source;
+  RuangField? _pasteField;
+  bool _showAfterPaste = false;
+  int _captureSerial = 0;
+  final _minimizedTokens = <String>{};
+  late final RuangQuickApps _quick;
+  Timer? _barRefresh;
   String _edgePosition = '';
   List<RuangChord> _favorites = [];
   late final RuangLink _link;
@@ -175,6 +203,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   late final RuangNavigation _nav;
   late final RuangTyping _typing;
   late final RuangMaterials _materials;
+  late final RuangImagePaste _png;
+  bool _quickTools = true;
   late final RuangQuality _quality;
   Worker? _roomWorker;
   Timer? _rotation;
@@ -306,7 +336,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     if (_room) _endRoom();
+    _selection.dispose();
     _editing.dispose();
+    _interactionPrefs.dispose();
     _showBar.dispose();
     if (isIOS) gFFI.ffiModel.removeListener(_syncRuang);
     if (isIOS) _glide.dispose();
@@ -596,6 +628,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     if (char == '\n') {
+      // The software Return key in a verified chat mirrors New line.
+      // Keep terminal, search boxes and physical keyboards on their own path.
+      final field = _room ? _typing.current : null;
+      if (field != null && _knownChat(field)) {
+        unawaited(_chatKey(field, submit: false));
+        return;
+      }
       char = 'VK_RETURN';
     } else if (char == ' ') {
       char = 'VK_SPACE';
@@ -782,7 +821,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                 ValueListenableBuilder<bool>(
                               valueListenable: _editing,
                               builder: (context, _, child) =>
-                                  _mobileViewport(context, visible, child),
+                                  _room
+                                      ? ListenableBuilder(
+                                          listenable: _interactionPrefs,
+                                          builder: (_, __) => _mobileViewport(
+                                              context, visible, child))
+                                      : _mobileViewport(context, visible, child),
                             ),
                           ),
                   );
@@ -853,6 +897,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               inputModel.isPhysicalMouse.value
                   ? getBodyForMobile()
                   : RawTouchGestureDetectorRegion(
+                      ruangFastTaps: _room && windows && _fastTaps &&
+                          !inputModel.relativeMouseMode.value &&
+                          !isSpecialHoldDragActive,
+                      ruangSmoothScroll: _room && windows && _smoothScroll,
+                      ruangSelection: _room && windows && _assistSelection
+                          ? _selection
+                          : null,
                       ruangNavigation: _room && windows ? _nav : null,
                       onPrimaryClick: _room && windows ? _primary : null,
                       child: getBodyForMobile(),

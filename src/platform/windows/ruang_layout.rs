@@ -283,10 +283,14 @@ fn identity(hwnd: isize) -> Option<Identity> {
 }
 
 fn visible(hwnd: isize) -> bool {
+    visible_state(hwnd, false)
+}
+
+fn visible_state(hwnd: isize, minimized: bool) -> bool {
     let mut cloaked = 0;
     unsafe {
         IsWindowVisible(hwnd) != 0
-            && IsIconic(hwnd) == 0
+            && (IsIconic(hwnd) != 0) == minimized
             && IsHungAppWindow(hwnd) == 0
             && DwmGetWindowAttribute(hwnd, 14, &mut cloaked, 4) == 0
             && cloaked == 0
@@ -294,6 +298,10 @@ fn visible(hwnd: isize) -> bool {
 }
 
 fn selectable(hwnd: isize) -> bool {
+    selectable_state(hwnd, false)
+}
+
+fn selectable_state(hwnd: isize, minimized: bool) -> bool {
     const FRAME: i32 = 0x00040000;
     const CHILD: i32 = 0x40000000;
     const TOOL_OR_NOACTIVATE: i32 = 0x08000080;
@@ -301,7 +309,7 @@ fn selectable(hwnd: isize) -> bool {
         GetWindowLongW(hwnd, -16) & (FRAME | CHILD) == FRAME
             && GetWindowLongW(hwnd, -20) & TOOL_OR_NOACTIVATE == 0
             && GetWindow(hwnd, 4) == 0 // GW_OWNER
-            && visible(hwnd)
+            && visible_state(hwnd, minimized)
     }
 }
 

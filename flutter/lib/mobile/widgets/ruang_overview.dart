@@ -458,8 +458,17 @@ class _RuangWindowShelfState extends State<_RuangWindowShelf> {
               child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.web_asset_rounded,
-                        color: _violet, size: 30),
+                      Row(children: [
+                        ruangAppIcon(app.label, size: 30, color: _violet),
+                        if (app.minimized) ...[
+                          const Spacer(),
+                          Tooltip(
+                            message: dockLabel('Restore window', 'Pulihkan jendela'),
+                            child: const Icon(Icons.open_in_new_rounded,
+                                color: _muted, size: 19),
+                          ),
+                        ],
+                      ]),
                     const Spacer(),
                     Flexible(
                         child: Text(app.label,

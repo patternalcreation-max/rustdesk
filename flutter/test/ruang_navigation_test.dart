@@ -42,11 +42,11 @@ class _Model extends Fake with ChangeNotifier implements FfiModel {
   @override
   final waitForFirstImage = RxBool(false);
   @override
-  bool get keyboard => true;
+  bool keyboard = true;
   @override
   Map<String, bool> get permissions => const {};
   @override
-  bool get viewOnly => false;
+  bool viewOnly = false;
   @override
   Rect? get rect => pi.getDisplayRect(pi.currentDisplay);
 
@@ -249,7 +249,9 @@ void main() {
 
   testWidgets('C2 frame_lama_saat_B_dipilih', (t) async {
     await show(t);
+    expect(nav.nextDisplay, 1);
     session.ffiModel.select(1);
+    expect(nav.nextDisplay, isNull);
     final model = session.imageModel;
     await model.decodeAndUpdate(0, Uint8List(4));
     await t.pump(const Duration(seconds: 2));
@@ -268,6 +270,40 @@ void main() {
     expect(nav.blocked, isTrue);
     await t.pumpWidget(paint);
     expect(nav.blocked, isFalse);
+    expect(nav.nextDisplay, 0);
+  });
+
+  testWidgets('83 shortcut requires control and a live second monitor',
+      (t) async {
+    await show(t);
+    final model = session.ffiModel;
+    expect(nav.nextDisplay, 1);
+    model.keyboard = false;
+    expect(nav.nextDisplay, isNull);
+    model.keyboard = true;
+    model.viewOnly = true;
+    expect(nav.nextDisplay, isNull);
+    model.viewOnly = false;
+    nav.openMap();
+    expect(nav.nextDisplay, isNull);
+    nav.close();
+    expect(nav.nextDisplay, 1);
+    model.pi.displays.removeLast();
+    expect(nav.nextDisplay, isNull);
+  });
+
+  testWidgets('83 M3 shortcut leads to M2, then M1', (t) async {
+    await show(t);
+    session.ffiModel.pi.displays.add(Display()
+      ..x = 2560
+      ..width = 1280
+      ..height = 720);
+    session.ffiModel.select(2);
+    session.imageModel.ruangTarget!.present();
+    expect(nav.nextDisplay, 1);
+    session.ffiModel.select(1);
+    session.imageModel.ruangTarget!.present();
+    expect(nav.nextDisplay, 0);
   });
 
   testWidgets('C3 token_kedaluwarsa and second pinch', (t) async {
@@ -293,6 +329,7 @@ void main() {
       (t) async {
     await show(t);
     PrivacyModeState.find(session.id).value = 'restricted';
+    expect(nav.nextDisplay, isNull);
     nav.openMap();
     await t.pump();
     expect(find.text('Monitor 1'), findsOneWidget);

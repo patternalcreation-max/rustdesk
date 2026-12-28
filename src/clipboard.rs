@@ -320,6 +320,44 @@ fn keep_first_image(data: &mut Vec<ClipboardData>) {
     });
 }
 
+/// Ordinary clipboard sync runs in a detached thread. An explicit paste needs
+/// a completed write and a way to reject another writer winning the race.
+#[cfg(all(windows, feature = "flutter"))]
+pub(crate) fn set_ruang_image_sync(
+    pixels: image::RgbaImage,
+    current: &impl Fn() -> bool,
+) -> Option<u32> {
+    use winapi::um::winuser::GetClipboardSequenceNumber;
+
+    const TAG: &str = "Ruang.Image.Transfer";
+    let marker = uuid::Uuid::new_v4();
+    let image = arboard::ImageData::rgba(
+        pixels.width() as usize,
+        pixels.height() as usize,
+        pixels.into_raw().into(),
+    );
+    let data = append_owner_marker(
+        vec![
+            ClipboardData::Image(image),
+            ClipboardData::Special((TAG.to_owned(), marker.as_bytes().to_vec())),
+        ],
+        ClipboardSide::Host,
+    );
+    let _lock = ARBOARD_MTX.try_lock().ok()?;
+    let mut ctx = ClipboardContext::new().ok()?;
+    if !current() {
+        return None;
+    }
+    // arboard writes both PNG and CF_DIBV5 from the same RGBA image.
+    ctx.inner.set_formats(&data).ok()?;
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    let readback = ctx.get_formats(&[ClipboardFormat::Special(TAG)]).ok()?;
+    let ours = matches!(readback.as_slice(), [ClipboardData::Special((_, bytes))]
+        if bytes.as_slice() == marker.as_bytes());
+    (ours && sequence != 0 && sequence == unsafe { GetClipboardSequenceNumber() })
+        .then_some(sequence)
+}
+
 #[cfg(target_os = "linux")]
 pub fn set_text_clipboard_with_owner_sync(text: &str, side: ClipboardSide) -> ResultType<()> {
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();

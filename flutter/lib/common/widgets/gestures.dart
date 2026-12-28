@@ -26,6 +26,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
   GestureDragUpdateCallback? onOneFingerPanUpdate;
   GestureDragEndCallback? onOneFingerPanEnd;
   GestureDragCancelCallback? onOneFingerPanCancel;
+  bool resetAfterPan = false;
 
   // twoFingerScale : scale + pan event
   GestureScaleStartCallback? onTwoFingerScaleStart;
@@ -113,6 +114,12 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
           break;
         default:
           break;
+      }
+      // A new independent drag needs its own down even within the debounce.
+      if (resetAfterPan && d.pointerCount == 0 &&
+          _currentState == GestureState.oneFingerPan) {
+        _currentState = GestureState.none;
+        return;
       }
       _debounceTimer = Timer(Duration(milliseconds: 200), () {
         _currentState = GestureState.none;

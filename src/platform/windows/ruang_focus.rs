@@ -1,11 +1,15 @@
 //! Inspect only focus metadata. In particular, do not invoke Value or GetText.
 use super::super::layout::windows::{FocusWindow, Shelf};
-use crate::{portable_service::client as portable, server::input_service::ruang_insert};
+use crate::{
+    clipboard::set_ruang_image_sync, portable_service::client as portable,
+    server::input_service::ruang_insert,
+};
 use serde_json::{json, Value};
 use std::{thread, time::Duration};
 use uuid::Uuid;
 use winapi::um::winuser::{
-    GetAsyncKeyState, GetForegroundWindow, GetWindowThreadProcessId, VK_CONTROL, VK_LBUTTON,
+    GetAsyncKeyState, GetClipboardSequenceNumber, GetForegroundWindow, GetWindowThreadProcessId,
+    INPUT_u, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON,
     VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::{
@@ -47,6 +51,89 @@ impl Drop for Focus {
 }
 
 impl Focus {
+    pub(super) fn copy_source(&mut self, shelf: &mut Shelf) -> Option<(isize, u32)> {
+        let api = self.automation()?;
+        let mut pid = 0;
+        let hwnd = unsafe {
+            let hwnd = GetForegroundWindow();
+            if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == std::process::id() {
+                return None;
+            }
+            let element = api.GetFocusedElement().ok()?;
+            if element.CurrentProcessId().ok()? as u32 != pid
+                || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || element.CurrentIsPassword().ok()?.as_bool()
+            {
+                return None;
+            }
+            hwnd as isize
+        };
+        // In a console Ctrl+C can interrupt a running process.
+        shelf.focus_window(hwnd, pid)?;
+        Some((hwnd, pid))
+    }
+
+    pub(super) fn image_paste(
+        &mut self,
+        shelf: &mut Shelf,
+        token: Option<&str>,
+        field: Option<&str>,
+        pixels: image::RgbaImage,
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        let (token, field) = match (token, field) {
+            (None, None) => {
+                set_ruang_image_sync(pixels, current)?;
+                return current().then(|| json!({"pasted": false}));
+            }
+            (Some(token), Some(field)) => (token, field),
+            _ => return None,
+        };
+        let target = self.target.as_ref()?;
+        if target.token != token || target.field != field {
+            return None;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        let ready = || {
+            current()
+                && !portable::running()
+                && !hwnd.is_null()
+                && unsafe {
+                    GetForegroundWindow() == hwnd
+                        && [
+                            VK_CONTROL,
+                            VK_MENU,
+                            VK_SHIFT,
+                            VK_LWIN,
+                            VK_RWIN,
+                            VK_LBUTTON,
+                            VK_RBUTTON,
+                            b'V' as i32,
+                        ]
+                        .iter()
+                        .all(|key| GetAsyncKeyState(*key) >= 0)
+                }
+        };
+        checked_image_paste(
+            || {
+                ready()
+                    && self
+                        .probe(shelf, None, Some(field), &ready)
+                        .is_some_and(|reply| {
+                            reply["state"] == "editable"
+                                && reply["token"] == token
+                                && reply["field"] == field
+                        })
+            },
+            || set_ruang_image_sync(pixels, &ready),
+            |sequence| {
+                ready()
+                    && unsafe { GetClipboardSequenceNumber() } == sequence
+                    && send_control_letter(b'V')
+            },
+        )
+    }
+
     pub(super) fn insert(
         &mut self,
         shelf: &mut Shelf,
@@ -242,6 +329,69 @@ impl Focus {
     }
 }
 
+fn checked_image_paste(
+    mut verified: impl FnMut() -> bool,
+    write: impl FnOnce() -> Option<u32>,
+    paste: impl FnOnce(u32) -> bool,
+) -> Option<Value> {
+    if !verified() {
+        return None;
+    }
+    let sequence = write()?;
+    // Encoding the bitmap may take long enough for a different field in
+    // the same foreground window to gain focus. Never retry a paste.
+    (verified() && paste(sequence)).then(|| json!({"pasted": true}))
+}
+
+pub(super) fn send_control_letter(letter: u8) -> bool {
+    // One ordered batch, with the same event marker as RustDesk's Enigo.
+    // Enigo's key_click does not report whether Windows accepted the keys.
+    fn key(code: u16, flags: u32) -> INPUT {
+        let mut u = INPUT_u::default();
+        unsafe {
+            *u.ki_mut() = KEYBDINPUT {
+                wVk: code,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: enigo::ENIGO_INPUT_EXTRA_VALUE,
+            };
+        }
+        INPUT {
+            type_: INPUT_KEYBOARD,
+            u,
+        }
+    }
+    let ctrl = VK_CONTROL as u16;
+    let v = u16::from(letter);
+    let mut keys = [
+        key(ctrl, 0),
+        key(v, 0),
+        key(v, KEYEVENTF_KEYUP),
+        key(ctrl, KEYEVENTF_KEYUP),
+    ];
+    let send = |events: &mut [INPUT]| unsafe {
+        SendInput(
+            events.len() as u32,
+            events.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    let sent = send(&mut keys);
+    if (1..4).contains(&sent) {
+        // Only release keys that were pressed. Never repeat the shortcut.
+        let releases = if sent == 2 {
+            &mut keys[2..]
+        } else {
+            &mut keys[3..]
+        };
+        if send(releases) != releases.len() as u32 {
+            hbb_common::log::trace!("Ruang could not release all shortcut keys");
+        }
+    }
+    sent == 4
+}
+
 fn confirm_click(
     current: &impl Fn() -> bool,
     mut inspect: impl FnMut() -> Option<Value>,
@@ -300,6 +450,35 @@ fn read_only(element: &IUIAutomationElement) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_image_paste_rechecks_focus_and_never_retries() {
+        let mut writes = 0;
+        let mut pastes = 0;
+        for (first, second, clipboard, seq, ok) in [
+            (false, true, Some(12), 12, false),
+            (true, true, None, 12, false),
+            (true, false, Some(12), 12, false),
+            (true, true, Some(12), 13, false),
+            (true, true, Some(12), 12, true),
+        ] {
+            let mut checks = [first, second].into_iter();
+            let result = checked_image_paste(
+                || checks.next().unwrap(),
+                || {
+                    writes += 1;
+                    clipboard
+                },
+                |written| {
+                    pastes += 1;
+                    written == seq
+                },
+            );
+            assert_eq!(result, ok.then(|| json!({"pasted": true})));
+        }
+        assert_eq!(writes, 4);
+        assert_eq!(pastes, 2);
+    }
 
     #[test]
     fn verified_edit_outside_layout_allows_only_keyboard() {

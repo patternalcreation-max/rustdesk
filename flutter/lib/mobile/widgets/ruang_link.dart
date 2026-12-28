@@ -22,6 +22,7 @@ class RuangLink {
   int _epoch = 0;
   int get epoch => _epoch;
   bool _disposed = false;
+  Future<void> _imageQueue = Future.value();
   bool supports(int mask) =>
       !_disposed && allowed() && (capabilities() & mask) == mask;
 
@@ -34,6 +35,10 @@ class RuangLink {
       'adapt': 128 | 64,
       'foreground': 128 | 64,
       'insert': 8,
+      'image': 256,
+      'imagepaste': 256,
+      'copy': 512,
+      'readcopy': 512,
     };
     final mask = masks[op];
     if (mask == null || !supports(mask) || _pending.length >= 12)
@@ -41,25 +46,41 @@ class RuangLink {
     final id = ++_sequence;
     final payload = <String, dynamic>{...data, 'op': op, 'id': id};
     if (utf8.encode(jsonEncode(payload)).length >
-        (op == 'insert' ? 65536 : 1024))
+        (op == 'insert' || op == 'image' ? 65536 : 1024))
       return Future.value();
     final reply = Completer<RuangReply?>();
     final timer = Timer(
       Duration(
         milliseconds: op == 'focus'
             ? 700
-            : op == 'insert'
+            : op == 'insert' || op == 'imagepaste'
             ? 30000
+            : op == 'image' || op == 'copy' || op == 'readcopy'
+            ? 8000
             : 2600,
       ),
       () => _finish(id, null),
     );
     _pending[id] = (op: op, timer: timer, result: reply);
-    unawaited(
-      Future<void>.sync(
-        () => send(jsonEncode({'k': 'ruang-v1', 'v': payload})),
-      ).catchError((_) => _finish(id, null)),
-    );
+    Future<void> dispatch() async {
+      if (!_pending.containsKey(id)) return;
+      try {
+        if (!supports(mask)) {
+          _finish(id, null);
+          return;
+        }
+        await send(jsonEncode({'k': 'ruang-v1', 'v': payload}));
+      } catch (_) {
+        _finish(id, null);
+      }
+    }
+    // Preserve the host's strictly increasing ids across asynchronous FFI
+    // sends while allowing several chunk acknowledgements in flight.
+    if (op == 'image' || op == 'readcopy') {
+      _imageQueue = _imageQueue.then((_) => dispatch());
+    } else {
+      unawaited(dispatch());
+    }
     return reply.future;
   }
 

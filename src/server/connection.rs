@@ -1192,10 +1192,10 @@ impl Connection<'_> {
                         Some(message::Union::Misc(m)) => {
                             match &m.union {
                                 #[cfg(all(windows, feature = "flutter"))]
-                                Some(misc::Union::RuangEvent(_))
+                                Some(misc::Union::RuangEvent(payload))
                                     if !conn.is_authed_remote_conn()
                                         || !conn.peer_keyboard_enabled()
-                                        || !conn.ruang.accepts_reply(instant.into()) => continue,
+                                        || !conn.ruang.accepts_reply(instant.into(), payload, conn.can_sub_clipboard_service()) => continue,
                                 Some(misc::Union::StopService(_)) => {
                                     conn.send_close_reason_no_retry("").await;
                                     conn.on_close("stop service", false).await;
@@ -2641,6 +2641,9 @@ impl Connection<'_> {
             msg.set_misc(misc);
             tx.send((issued.into(), Arc::new(msg))).is_ok()
         }) {
+            if marker.reads_clipboard() && !self.can_sub_clipboard_service() {
+                return;
+            }
             if self.tx_input.send(MessageInput::Ruang(marker)).is_err() {
                 self.ruang.revoke();
             }

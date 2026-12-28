@@ -12,8 +12,13 @@ void main() {
   late bool allowed;
   late BuildContext home;
 
-  Future<void> setup(WidgetTester tester,
-      {ui.Image? image, Object Function()? token, bool manual = false}) async {
+  Future<void> setup(
+    WidgetTester tester, {
+    ui.Image? image,
+    Object Function()? token,
+    bool manual = false,
+    bool Function(Uint8List)? stageImage,
+  }) async {
     sends = [];
     allowed = true;
     materials = RuangMaterials(
@@ -28,6 +33,8 @@ void main() {
       canTransfer: () => false,
       manualTarget: () => manual,
       displayToken: token,
+      stageImage: stageImage,
+      canStageImage: stageImage == null ? null : () => allowed,
     );
     await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
       home = context;
@@ -249,6 +256,89 @@ void main() {
       codec.dispose();
     });
     expect(tester.takeException(), isNull);
+  });
+
+  Future<List<Uint8List>> previewCrop(WidgetTester tester) async {
+    final staged = <Uint8List>[];
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder)
+      ..drawColor(Colors.red, BlendMode.src)
+      ..drawRect(const Rect.fromLTWH(100, 50, 200, 100),
+          Paint()..color = const Color(0xff00ff00));
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(400, 200);
+    picture.dispose();
+    await setup(tester, image: image, stageImage: (png) {
+      staged.add(png);
+      return true;
+    });
+    unawaited(materials.showCapture(home));
+    await tester.pumpAndSettle();
+    image.dispose();
+    expect(find.textContaining('400 × 200'), findsOneWidget);
+    expect(find.text('Paste on PC…'), findsNothing);
+
+    final viewport = tester.getRect(find.byWidgetPredicate((w) =>
+        w is Listener && w.onPointerMove != null && w.child is CustomPaint));
+    final fitted =
+        applyBoxFit(BoxFit.contain, const Size(400, 200), viewport.size)
+            .destination;
+    final half = Offset(fitted.width / 2, fitted.height / 2);
+    await tester.dragFrom(viewport.center - half / 2, half);
+    await tester.pump();
+    expect(find.textContaining('200 × 100'), findsOneWidget);
+    await tester.tap(find.text('Preview'));
+    // Native rasterization and PNG encoding progress outside the fake clock.
+    final preview = find.textContaining('Preview PNG');
+    for (var i = 0; i < 200 && preview.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(preview, findsOneWidget);
+    expect(find.text('Paste on PC…'), findsOneWidget);
+    expect(staged, isEmpty);
+    return staged;
+  }
+
+  testWidgets('D3 Paste on PC stages only the previewed crop and closes',
+      (tester) async {
+    final staged = await previewCrop(tester);
+    await tester.tap(find.text('Paste on PC…'));
+    await tester.pumpAndSettle();
+    expect(materials.active, isFalse);
+    expect(find.byType(Dialog), findsNothing);
+    expect(sends, isEmpty);
+    expect(staged, hasLength(1));
+    expect(staged.single.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+    await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(staged.single);
+      final crop = (await codec.getNextFrame()).image;
+      try {
+        expect([crop.width, crop.height], [200, 100]);
+        final bytes = await crop.toByteData();
+        expect(bytes!.getUint32(0), 0x00ff00ff);
+        expect(bytes.getUint32(bytes.lengthInBytes - 4), 0x00ff00ff);
+      } finally {
+        crop.dispose();
+        codec.dispose();
+      }
+    });
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('D3 Paste on PC rechecks permission after preview',
+      (tester) async {
+    final staged = await previewCrop(tester);
+    allowed = false;
+    await tester.tap(find.text('Paste on PC…'));
+    await tester.pumpAndSettle();
+    expect(staged, isEmpty);
+    expect(sends, isEmpty);
+    expect(find.text('Check PC clipboard permission.'), findsOneWidget);
+    expect(find.text('Paste on PC…'), findsNothing);
+    materials.stop();
+    await tester.pumpAndSettle();
   });
 
   test('D4 job_done_dari_sesi_lain', () {

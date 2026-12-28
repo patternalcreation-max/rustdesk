@@ -18,8 +18,13 @@ import 'package:path/path.dart' as path;
 import 'package:uuid/uuid.dart';
 
 import 'ruang_dock.dart' show dockLabel;
+import 'ruang_image_paste.dart' show RuangImagePaste;
+import 'ruang_link.dart' show RuangLink, RuangReply;
+import 'ruang_pasteboard_stub.dart'
+    if (dart.library.ffi) 'ruang_pasteboard.dart';
 
 part 'ruang_material_capture.dart';
+part 'ruang_material_copy.dart';
 part 'ruang_material_drop.dart';
 part 'ruang_material_text.dart';
 
@@ -39,16 +44,24 @@ class RuangMaterials {
     required this.canTransfer,
     this.forceRelay,
     this.canReadClipboard,
+    this.clipboardLink,
+    this.readClipboardImage = readRuangClipboardPng,
     this.canInsertMultiline,
     this.manualTarget,
     this.displayToken,
+    this.stageImage,
+    this.canStageImage,
   });
 
   final String peerId;
   final bool? forceRelay;
   final bool Function() canInsert, canCapture, canTransfer;
   final bool Function()? canReadClipboard, canInsertMultiline, manualTarget;
+  final RuangLink? clipboardLink;
+  final FutureOr<Uint8List?> Function(int maxBytes) readClipboardImage;
   final Object? Function()? displayToken;
+  final bool Function(Uint8List)? stageImage;
+  final bool Function()? canStageImage;
   final Future<bool> Function(String) insert;
   final ui.Image? Function() frame;
 
@@ -106,6 +119,12 @@ class RuangMaterials {
 
   Future<void> showPaste(BuildContext context) async {
     await _present(context, _TextPanel(this, paste: true));
+  }
+
+  Future<void> showCopy(BuildContext context) async {
+    final link = clipboardLink;
+    if (_disposed || link == null || !_mayRead || !link.supports(512)) return;
+    await _present(context, _CopyPanel(this, link, displayToken?.call()));
   }
 
   Future<bool> confirmDiscard(BuildContext context) async {

@@ -15,6 +15,8 @@ class _TextPanelState extends State<_TextPanel> {
   final _focus = FocusNode();
   final _undo = UndoHistoryController();
   String? _preview;
+  Uint8List? _png;
+  ui.Image? _image;
   String? _status;
   bool _pending = false;
   bool _dispatched = false;
@@ -41,6 +43,7 @@ class _TextPanelState extends State<_TextPanel> {
 
   @override
   void dispose() {
+    _image?.dispose();
     _undo.dispose();
     _focus.dispose();
     _editor.dispose();
@@ -61,6 +64,9 @@ class _TextPanelState extends State<_TextPanel> {
   void _previewText(String text) {
     _focus.unfocus();
     setState(() {
+      _image?.dispose();
+      _image = null;
+      _png = null;
       _preview = text;
       _target = owner.displayToken?.call();
       _checked = false;
@@ -72,24 +78,85 @@ class _TextPanelState extends State<_TextPanel> {
   Future<void> _read() async {
     if (!owner._mayRead || _pending) return;
     setState(() => _pending = true);
+    final target = owner.displayToken?.call();
     String? value;
+    Uint8List? png;
+    ui.Image? image;
+    String? error;
     try {
-      value = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    } on PlatformException {
-      value = null;
+      if (owner.canStageImage?.call() == true && owner.stageImage != null) {
+        png = await owner.readClipboardImage(RuangImagePaste.maxBytes);
+        if (!mounted || owner._route?.isCurrent != true) return;
+        if (!owner._mayRead || target != owner.displayToken?.call()) {
+          owner._dismiss();
+          return;
+        }
+      }
+      if (png == null) {
+        value = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      } else {
+        image = await _clipboardFrame(png);
+      }
+    } catch (_) {
+      error = dockLabel('Allow paste and copy text or an image up to 8 MiB.',
+          'Izinkan tempel dan salin teks atau gambar hingga 8 MiB.');
     }
-    if (!mounted || owner._route?.isCurrent != true) return;
+    if (!mounted || owner._route?.isCurrent != true) {
+      image?.dispose();
+      return;
+    }
     setState(() {
       _pending = false;
-      if (owner._mayRead && value != null && value.isNotEmpty) {
+      if (owner._mayRead &&
+          target == owner.displayToken?.call() &&
+          (image != null || (value != null && value.isNotEmpty))) {
+        _status = null;
         _preview = value;
-        _target = owner.displayToken?.call();
+        _image = image;
+        _png = png;
+        _target = target;
       } else {
-        _status = dockLabel(
-            'No text available. Allow paste or choose a saved item.',
-            'Teks tidak tersedia. Izinkan tempel atau pilih teks tersimpan.');
+        image?.dispose();
+        _status = error ??
+            dockLabel(
+                'No clipboard content available. Allow paste or choose saved text.',
+                'Papan klip tidak tersedia. Izinkan tempel atau pilih teks tersimpan.');
       }
     });
+  }
+
+  Widget _reviewImage(ui.Image image) {
+    final l = dockLabel;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Expanded(child: _clipboardPicture(image)),
+      const SizedBox(height: 10),
+      Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _notice(_status ??
+                l('Next, tap the PC field to paste.',
+                    'Lalu ketuk kolom di PC untuk menempel.')),
+            FilledButton(
+              onPressed: _status != null
+                  ? null
+                  : () {
+                      if (owner._route?.isCurrent != true) return;
+                      if (owner._mayRead &&
+                          _target == owner.displayToken?.call() &&
+                          owner.canStageImage?.call() == true &&
+                          owner.stageImage?.call(_png!) == true) {
+                        owner._dismiss();
+                      } else {
+                        setState(() => _status = l(
+                            'Check PC clipboard permission.',
+                            'Periksa izin papan klip PC.'));
+                      }
+                    },
+              child: Text(l('Paste on PC…', 'Tempel di PC…')),
+            ),
+          ]),
+    ]);
   }
 
   String? _blocked(String text) {
@@ -338,6 +405,8 @@ class _TextPanelState extends State<_TextPanel> {
   }
 
   Widget _review() {
+    final image = _image;
+    if (image != null) return _reviewImage(image);
     final text = _preview ?? '';
     final blocked = _blocked(text);
     final saved = owner._history.contains(text);

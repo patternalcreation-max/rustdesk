@@ -12,6 +12,8 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_navigation.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_selection.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_taps.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_trackpad.dart';
 
 import './gestures.dart';
@@ -66,7 +68,10 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
   final FFI ffi;
   final bool isCamera;
   final VoidCallback? onMousePan;
+  final bool ruangSmoothScroll;
   final bool Function()? trackpadAllowed;
+  final bool ruangFastTaps;
+  final RuangSelection? ruangSelection;
   final RuangNavigation? ruangNavigation;
   final VoidCallback? onPrimaryClick;
   late final InputModel inputModel = ffi.inputModel;
@@ -77,7 +82,10 @@ class RawTouchGestureDetectorRegion extends StatefulWidget {
     required this.ffi,
     this.isCamera = false,
     this.onMousePan,
+    this.ruangSmoothScroll = false,
     this.trackpadAllowed,
+    this.ruangFastTaps = false,
+    this.ruangSelection,
     this.ruangNavigation,
     this.onPrimaryClick,
   });
@@ -113,6 +121,9 @@ class _RawTouchGestureDetectorRegionState
   // `onDoubleTap()` does not provide the position of the tap event.
   Offset _lastPosOfDoubleTapDown = Offset.zero;
   bool _touchModePanStarted = false;
+  Object? _directDrag;
+  Future<bool>? _wheelTarget;
+  bool _wheelReady = false;
   bool _holding = false;
   int? _inputEpoch;
   Duration? _sampleTime;
@@ -128,13 +139,106 @@ class _RawTouchGestureDetectorRegionState
   FFI get ffi => widget.ffi;
   FfiModel get ffiModel => widget.ffiModel;
   InputModel get inputModel => widget.inputModel;
-  bool get handleTouch => (isDesktop || isWebDesktop) || ffiModel.touchMode;
+  RuangSelection? get _selection =>
+      widget.ruangFastTaps ? widget.ruangSelection : null;
+  bool get handleTouch => widget.ruangFastTaps
+      ? ffiModel.touchMode
+      : (isDesktop || isWebDesktop) || ffiModel.touchMode;
   SessionID get sessionId => ffi.sessionId;
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
   bool get _suspended {
     if (!mounted) return true;
     final nav = widget.ruangNavigation;
     return nav != null && (nav.blocked || _inputEpoch != nav.inputEpoch);
+  }
+
+  Timer? _focusProbe;
+  Offset? _tapAnchor;
+  bool? _directAtDown;
+  bool _repeated = false;
+
+  bool _armRepeat(PointerDownEvent event) {
+    final anchor = _tapAnchor;
+    _repeated = _directAtDown == handleTouch && anchor != null &&
+        _focusProbe?.isActive == true &&
+        widget.ruangNavigation?.inputEpoch == _inputEpoch &&
+        (event.localPosition - anchor).distance <=
+            (handleTouch ? kDoubleTapTouchSlop : kDoubleTapSlop);
+    _focusProbe?.cancel();
+    _directAtDown = _allowed(event.localPosition) ? handleTouch : null;
+    return _repeated && _directAtDown == false;
+  }
+
+  Future<void> _quickTap(TapUpDetails d) async {
+    _lastTapDownDetails = null;
+    if (_directAtDown != handleTouch ||
+        _suspended ||
+        isNotTouchBasedDevice() ||
+        !_allowed(d.localPosition) ||
+        inputModel.shouldIgnoreTouchTap(d.globalPosition)) {
+      return;
+    }
+    final epoch = _inputEpoch;
+    final repeated = _repeated;
+    final nav = widget.ruangNavigation;
+    if (handleTouch) {
+      // Windows needs both clicks at the same pixel despite fingertip drift.
+      final point = repeated ? _tapAnchor! : d.localPosition;
+      if (!await ffi.cursorModel.move(point.dx, point.dy)) return;
+    } else if (nav != null && !await nav.prepareMouse()) {
+      return;
+    }
+    if (_suspended || _inputEpoch != epoch || _directAtDown != handleTouch ||
+        !_allowed(d.localPosition)) {
+      return;
+    }
+    if (!repeated) {
+      // Arm before dispatch: the next finger can land while FFI is pending.
+      _tapAnchor = d.localPosition;
+      _focusProbe = Timer(kDoubleTapTimeout, _clicked);
+    }
+    await inputModel.tap(MouseButtons.left);
+  }
+
+  void _finishRepeatDrag([InputModel? target]) {
+    if (!_holding) return;
+    _holding = false;
+    unawaited((target ?? inputModel).sendMouse('up', MouseButtons.left));
+  }
+
+  void _finishDirectDrag([InputModel? target]) {
+    if (_directDrag == null) return;
+    _directDrag = null;
+    if (!_touchModePanStarted) return;
+    _touchModePanStarted = false;
+    unawaited((target ?? inputModel).sendMouse('up', MouseButtons.left));
+  }
+
+  @override
+  void didUpdateWidget(RawTouchGestureDetectorRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ruangSelection != _selection ||
+        oldWidget.ffi != widget.ffi ||
+        oldWidget.ruangNavigation != widget.ruangNavigation) {
+      oldWidget.ruangSelection?.cancel();
+    }
+    if (oldWidget.ruangFastTaps &&
+        (!widget.ruangFastTaps || oldWidget.ffi != widget.ffi ||
+            oldWidget.ruangNavigation != widget.ruangNavigation)) {
+      _focusProbe?.cancel();
+      _directAtDown = null;
+      _finishDirectDrag(oldWidget.inputModel);
+      _finishRepeatDrag(oldWidget.inputModel);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusProbe?.cancel();
+    _selection?.cancel();
+    _finishDirectDrag();
+    if (widget.ruangFastTaps) _finishRepeatDrag();
+    super.dispose();
   }
 
   void _clicked() {
@@ -146,13 +250,12 @@ class _RawTouchGestureDetectorRegionState
 
   @override
   Widget build(BuildContext context) {
-    final detector = RawGestureDetector(
+    Widget detector = RawGestureDetector(
       child: widget.child,
       gestures: makeGestures(context),
     );
     final nav = widget.ruangNavigation;
-    if (nav == null) return detector;
-    return Listener(
+    if (nav != null) detector = Listener(
       onPointerDown: (event) {
         _inputEpoch = nav.inputEpoch;
         _sampleTime = event.timeStamp;
@@ -169,6 +272,19 @@ class _RawTouchGestureDetectorRegionState
       },
       child: detector,
     );
+    return _selection?.wrap(
+      detector,
+      valid: () =>
+          !_suspended &&
+          (_holding || _touchModePanStarted) &&
+          _directAtDown == handleTouch &&
+          widget.trackpadAllowed?.call() == true,
+      move: (delta, point) {
+        if (!ffi.cursorModel.shouldBlock(point.dx, point.dy)) {
+          ffi.cursorModel.updatePan(delta, point, false);
+        }
+      },
+    ) ?? detector;
   }
 
   bool isNotTouchBasedDevice() {
@@ -305,7 +421,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressUp() async {
-    if (isNotTouchBasedDevice()) {
+    if (isNotTouchBasedDevice() || widget.ruangFastTaps) {
       return;
     }
     if (handleTouch) {
@@ -315,7 +431,9 @@ class _RawTouchGestureDetectorRegionState
 
   // for mobiles
   onLongPress() async {
-    if (_suspended || isNotTouchBasedDevice()) {
+    if (_suspended || isNotTouchBasedDevice() ||
+        (widget.ruangFastTaps &&
+            (_directAtDown != handleTouch || widget.trackpadAllowed?.call() != true))) {
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -331,6 +449,10 @@ class _RawTouchGestureDetectorRegionState
         }
         final nav = widget.ruangNavigation;
         if (nav != null && !await nav.prepareMouse()) return;
+      }
+      if (widget.ruangFastTaps &&
+          (_suspended || widget.trackpadAllowed?.call() != true)) {
+        return;
       }
       await inputModel.tap(MouseButtons.right);
     } else {
@@ -421,6 +543,25 @@ class _RawTouchGestureDetectorRegionState
       return;
     }
     if (handleTouch) {
+      if (widget.ruangFastTaps) {
+        if (_directAtDown != true || !_allowed(d.localPosition)) return;
+        final start = lastTapDownDetails?.localPosition ?? _cacheLongPressPosition;
+        final drag = _directDrag = Object();
+        // A fast lift or cancellation can precede the asynchronous move.
+        if (!await ffi.cursorModel.move(start.dx, start.dy) ||
+            _directDrag != drag || _suspended || !_allowed(d.localPosition)) {
+          return;
+        }
+        _touchModePanStarted = true;
+        final target = inputModel;
+        _selection?.begin(() => _finishDirectDrag(target));
+        await inputModel.sendMouse('down', MouseButtons.left);
+        if (_directDrag == drag && !_suspended &&
+            _selection?.originalLifted != true) {
+          await ffi.cursorModel.move(d.localPosition.dx, d.localPosition.dy);
+        }
+        return;
+      }
       if (lastTapDownDetails != null) {
         await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
             lastTapDownDetails.localPosition.dy);
@@ -488,6 +629,10 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
+    if (widget.ruangFastTaps) {
+      if (_selection?.originalLifted != true) _finishDirectDrag();
+      return;
+    }
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;
@@ -508,6 +653,11 @@ class _RawTouchGestureDetectorRegionState
   // stuck in the "started" state and cause issues such as the Magic Mouse
   // double-click problem on iPad with magic mouse.
   onOneFingerPanCancel() {
+    if (widget.ruangFastTaps) {
+      if (_touchModePanStarted) _selection?.cancel();
+      _finishDirectDrag();
+      return;
+    }
     if (_touchModePanStarted && widget.ruangNavigation != null &&
         !inputModel.relativeMouseMode.value) {
       inputModel.sendMouse('up', MouseButtons.left);
@@ -618,11 +768,17 @@ class _RawTouchGestureDetectorRegionState
 
   Future<void> _rightClick(Offset point, Offset global) async {
     _lastTapDownDetails = null;
-    if (!_allowed(point) || inputModel.shouldIgnoreTouchTap(global)) return;
+    final epoch = _inputEpoch;
+    if (_suspended || !_allowed(point) ||
+        inputModel.shouldIgnoreTouchTap(global)) {
+      return;
+    }
     if (handleTouch && !await ffi.cursorModel.move(point.dx, point.dy)) return;
     final nav = widget.ruangNavigation;
     if (!handleTouch && nav != null && !await nav.prepareMouse()) return;
-    if (_allowed(point)) await inputModel.tap(MouseButtons.right);
+    if (!_suspended && _inputEpoch == epoch && _allowed(point)) {
+      await inputModel.tap(MouseButtons.right);
+    }
   }
 
   makeGestures(BuildContext context) {
@@ -631,11 +787,32 @@ class _RawTouchGestureDetectorRegionState
         RuangTrackpadRecognizer:
             GestureRecognizerFactoryWithHandlers<RuangTrackpadRecognizer>(
                 RuangTrackpadRecognizer.new, (instance) {
+          final smooth = widget.ruangSmoothScroll;
           instance
+            ..smooth = smooth
             ..allowed = _allowed
             ..rightClick = _rightClick
             ..onTouch = widget.ruangNavigation?.stopMomentum
-            ..onWheelEnd = widget.ruangNavigation?.wheelEnd
+            ..onWheelStart = smooth
+                ? (center) {
+                    // Direct touch scrolls the pane under the gesture. Moving
+                    // once also keeps hover stable during inertial scrolling.
+                    _wheelReady = false;
+                    _wheelTarget = handleTouch
+                        ? (!_suspended && _allowed(center)
+                            ? ffi.cursorModel.move(center.dx, center.dy)
+                            : Future.value(false))
+                        : null;
+                  }
+                : null
+            ..onWheelEnd = smooth
+                ? (velocity) {
+                    if (_wheelReady && !_suspended &&
+                        widget.trackpadAllowed?.call() == true) {
+                      widget.ruangNavigation?.smoothWheelEnd(velocity);
+                    }
+                  }
+                : widget.ruangNavigation?.wheelEnd
             ..onTransformStart = (pinch) {
               if (!canvasLocked) widget.ruangNavigation?.begin(pinch);
             }
@@ -644,10 +821,23 @@ class _RawTouchGestureDetectorRegionState
             }
             ..scroll = (direction) async {
               final nav = widget.ruangNavigation;
-              if (nav != null && !await nav.prepareMouse()) return;
-              if (_suspended) return;
+              final epoch = _inputEpoch;
+              if (smooth && _suspended) return;
+              final target = smooth ? _wheelTarget : null;
+              if (target != null) {
+                if (!await target || target != _wheelTarget) return;
+              } else if (nav != null && !await nav.prepareMouse()) {
+                return;
+              }
+              if (_suspended || smooth != widget.ruangSmoothScroll) return;
+              if (smooth && _inputEpoch != epoch) return;
               if (widget.trackpadAllowed?.call() == true) {
-                inputModel.scroll(direction);
+                if (smooth) {
+                  _wheelReady = true;
+                  inputModel.scrollPrecise(direction);
+                } else {
+                  inputModel.scroll(direction);
+                }
               }
             }
             ..transform = (factor, center, delta) {
@@ -668,10 +858,37 @@ class _RawTouchGestureDetectorRegionState
               () => TapGestureRecognizer(), (instance) {
         instance
           ..onTapDown = onTapDown
-          ..onTapUp = onTapUp
-          ..onTap = onTap;
+          ..onTapUp = widget.ruangFastTaps ? _quickTap : onTapUp
+          ..onTap = widget.ruangFastTaps ? null : onTap;
       }),
-      DoubleTapGestureRecognizer:
+      if (widget.ruangFastTaps)
+        RuangRepeatDrag: GestureRecognizerFactoryWithHandlers<RuangRepeatDrag>(
+          RuangRepeatDrag.new, (instance) {
+            instance
+              ..arm = _armRepeat
+              ..dragStartBehavior = DragStartBehavior.down
+              ..onStart = (d) {
+                if (_suspended || handleTouch || !_allowed(d.localPosition)) return;
+                _holding = true;
+                final target = inputModel;
+                _selection?.begin(() => _finishRepeatDrag(target));
+                unawaited(inputModel.sendMouse('down', MouseButtons.left));
+              }
+              ..onUpdate = (d) {
+                if (_holding && widget.trackpadAllowed?.call() == true) {
+                  onHoldDragUpdate(d);
+                }
+              }
+              ..onCancel = () {
+                if (_holding) _selection?.cancel();
+                _finishRepeatDrag();
+              }
+              ..onEnd = (_) {
+                if (_selection?.originalLifted != true) _finishRepeatDrag();
+              };
+          },
+        )
+      else DoubleTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
               () => DoubleTapGestureRecognizer(), (instance) {
         instance
@@ -688,7 +905,7 @@ class _RawTouchGestureDetectorRegionState
           ..onLongPressMoveUpdate = onLongPressMoveUpdate;
       }),
       // Customized
-      HoldTapMoveGestureRecognizer:
+      if (!widget.ruangFastTaps) HoldTapMoveGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
               () => HoldTapMoveGestureRecognizer(),
               (instance) => instance
@@ -710,6 +927,7 @@ class _RawTouchGestureDetectorRegionState
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
+          ..resetAfterPan = widget.ruangFastTaps
           ..onOneFingerPanUpdate = onOneFingerPanUpdate
           ..onOneFingerPanEnd = onOneFingerPanEnd
           ..onOneFingerPanCancel = onOneFingerPanCancel

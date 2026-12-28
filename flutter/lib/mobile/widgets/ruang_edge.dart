@@ -38,14 +38,50 @@ class _RuangInputGateState extends State<RuangInputGate> {
   );
 }
 
+/// A dismissed local strip may expose a PC shortcut or the desktop to
+/// the second contact of a double tap. Protect only its last touch target.
+/// No timer or gesture detector is added to the desktop input path.
+class RuangLocalShield extends ChangeNotifier {
+  Rect? _rect;
+  Rect? get rect => _rect;
+  Timer? _timer;
+
+  Widget watch(BuildContext stack, Widget child) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerUp: (event) {
+      if (!stack.mounted) return;
+      final box = stack.findRenderObject();
+      if (box is! RenderBox || !box.attached) return;
+      _rect = Rect.fromCenter(
+        center: box.globalToLocal(event.position), width: 48, height: 48,
+      );
+      _timer?.cancel();
+      _timer = Timer(const Duration(milliseconds: 315), () {
+        _rect = null;
+        notifyListeners();
+      });
+      notifyListeners();
+    },
+    child: child,
+  );
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
 enum RuangAction {
   keyboard,
   monitors,
   apps,
   backToInput,
+  copyToPad,
   drafts,
   paste,
   capture,
+  cropOnPad,
   drop,
   layout,
   controls,
@@ -69,7 +105,9 @@ enum RuangChord {
   left('←', 'VK_LEFT'),
   right('→', 'VK_RIGHT'),
   up('↑', 'VK_UP'),
-  down('↓', 'VK_DOWN');
+  down('↓', 'VK_DOWN'),
+  backTab('Shift Tab', 'VK_TAB', shift: true),
+  selectAll('Ctrl A', 'VK_A', ctrl: true);
 
   const RuangChord(
     this.title,
@@ -109,24 +147,36 @@ class RuangEdge extends StatefulWidget {
     this.hasApps = false,
     this.multiple = false,
     this.canCapture = false,
+    this.canCropOnPad = false,
+    this.protectSnip,
     this.canTransfer = false,
     this.canPaste = false,
+    this.canCopyToPad = false,
+    this.collapsed = false,
+    this.onCollapse,
     this.canReturn = false,
     this.pair = false,
     this.onActivity,
+    this.quickTools = false,
+    this.bottomReserve = 0,
   });
   final ValueChanged<RuangAction> onAction;
+  final Widget Function(Widget button)? protectSnip;
   final ValueChanged<RuangChord> onChord;
   final List<RuangChord> favorites;
   final String position;
   final bool? automatic;
   final ValueChanged<String>? onPosition;
   final VoidCallback? onActivity;
+  final bool quickTools, canCopyToPad, collapsed;
+  final ValueChanged<bool>? onCollapse;
+  final double bottomReserve;
   final bool canType,
       keyboard,
       hasApps,
       multiple,
       canCapture,
+      canCropOnPad,
       canTransfer,
       canPaste,
       canReturn,
@@ -138,14 +188,35 @@ class RuangEdge extends StatefulWidget {
 class _RuangEdgeState extends State<RuangEdge> {
   bool _open = false,
       _menu = false,
+      _minimized = false,
       _pinned = false,
       _dim = false,
       _left = false;
   double _y = .66;
+  double? _dragX;
+  void _collapse(bool value) {
+    setState(() => _minimized = value);
+    widget.onCollapse?.call(value);
+  }
+  // A tap also cancels the competing pan recognizer. Only an actual
+  // completed drag should persist a changed rail position.
+  void _cancelSnap() {
+    if (_dragX != null) setState(() => _dragX = null);
+    _later();
+  }
+
+  void _snap() {
+    setState(() => _dragX = null);
+    widget.onPosition?.call(
+      '${_left ? 'L' : 'R'},${_y.toStringAsFixed(4)}',
+    );
+    _later();
+  }
   Timer? _timer;
   @override
   void initState() {
     super.initState();
+    _minimized = widget.collapsed;
     final parts = widget.position.split(',');
     _left = parts.first == 'L';
     if (parts.length == 2) {
@@ -183,10 +254,22 @@ class _RuangEdgeState extends State<RuangEdge> {
     });
   }
 
+  // Hiding the keyboard or closing More can move the PC shot button.
+  // Keep the second tap at its old coordinates off the remote desktop.
+  Widget _snipButton(Widget button) =>
+      widget.canCapture ? widget.protectSnip?.call(button) ?? button : button;
+
   void _choose(RuangAction action) {
     widget.onActivity?.call();
     if (!_pinned || action != RuangAction.keyboard) _close();
     widget.onAction(action);
+  }
+
+  void _shortcut(RuangChord key) {
+    if (!widget.canType) return;
+    widget.onActivity?.call();
+    if (_open) _close();
+    widget.onChord(key);
   }
 
   @override
@@ -223,6 +306,216 @@ class _RuangEdgeState extends State<RuangEdge> {
     ),
     child: child,
   );
+
+  Widget _quickTools(BuildContext context, BoxConstraints c, int columns) {
+    final l = dockLabel;
+    const cell = 55.0, size = 44.0;
+    final dense = c.maxHeight < 146;
+    final gap = dense ? 1.0 : 3.0, pad = dense ? 3.0 : 4.0;
+    final width = cell * columns + gap * (columns - 1);
+    final crossDevice = widget.canPaste || widget.canCopyToPad;
+    final rows = ((crossDevice ? 11 : 9) / columns).ceil();
+    final slots = 1 + rows * columns - (crossDevice ? 11 : 9);
+    final gripWidth = slots * cell + (slots - 1) * gap;
+    final height = size * rows + gap * (rows - 1) + 2 * pad;
+    final travel = c.maxHeight - height;
+
+    Widget button(
+      String label,
+      String tooltip,
+      VoidCallback? action, {
+      IconData? icon,
+      bool tinted = false,
+    }) {
+      final color = action == null ? Colors.white30 : Colors.white;
+      final radius = BorderRadius.circular(11);
+      return Tooltip(
+        message: tooltip,
+        child: Ink(
+          width: cell,
+          height: size,
+          decoration: BoxDecoration(
+            color: tinted ? const Color(0xff343743) : Colors.transparent,
+            borderRadius: radius,
+          ),
+          child: InkWell(
+            onTap: action,
+            canRequestFocus: false,
+            borderRadius: radius,
+            highlightColor: _violet.withAlpha(65),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (icon != null) Icon(icon, size: 19, color: color),
+                if (label.isNotEmpty)
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: icon == null ? 15 : 10,
+                          fontWeight: FontWeight.w600,
+                          color: color,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Only this handle can move the panel. An imprecise tap on a key must
+    // never move either the panel or the remote cursor.
+    final grip = Semantics(
+      label: l('Collapse shortcuts', 'Ciutkan pintasan'),
+      hint: l('Drag to move', 'Seret untuk memindahkan'),
+      button: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          widget.onActivity?.call();
+          _collapse(true);
+          _later();
+        },
+        onPanStart: (_) => widget.onActivity?.call(),
+        onPanUpdate: (d) {
+          final box = context.findRenderObject();
+          if (box is! RenderBox) return;
+          final p = box.globalToLocal(d.globalPosition);
+          setState(() {
+            _left = p.dx < c.maxWidth / 2;
+            _dragX = (p.dx - pad - gripWidth / 2)
+                .clamp(0.0, c.maxWidth - width - 2 * pad).toDouble();
+            if (travel > 0) {
+              _y = ((p.dy - pad - size / 2) / travel).clamp(0.0, 1.0).toDouble();
+            }
+          });
+        },
+        onPanEnd: (_) => _snap(),
+        onPanCancel: _cancelSnap,
+        child: SizedBox(
+          width: gripWidth,
+          height: size,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.drag_handle_rounded, size: 20, color: _violet),
+              Icon(
+                _left ? Icons.chevron_left : Icons.chevron_right,
+                size: 16,
+                color: Colors.white54,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Stack(
+      children: [
+        Positioned(
+          top: _y * travel,
+          left: _dragX?.clamp(0.0, c.maxWidth - width - 2 * pad).toDouble() ??
+              (_left ? 0 : c.maxWidth - width - 2 * pad),
+          width: width + 2 * pad,
+          child: TextFieldTapRegion(
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              child: _panel(
+                Padding(
+                  padding: EdgeInsets.all(pad),
+                  child: Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      grip,
+                      button('Esc', 'Esc', () => _shortcut(RuangChord.esc)),
+                      button('Tab', 'Tab', () => _shortcut(RuangChord.tab)),
+                      button(
+                        crossDevice ? l('Copy PC', 'Salin PC') : 'Copy',
+                        l('Copy on PC (Ctrl+C)', 'Salin di PC (Ctrl+C)'),
+                        () => _shortcut(RuangChord.copy),
+                        icon: Icons.content_copy_rounded,
+                        tinted: true,
+                      ),
+                      button(
+                        l('Paste PC', 'Tempel PC'),
+                        l('Paste on PC (Ctrl+V)', 'Tempel di PC (Ctrl+V)'),
+                        () => _shortcut(RuangChord.paste),
+                        icon: Icons.content_paste_rounded,
+                        tinted: true,
+                      ),
+                      button(
+                        'Undo',
+                        'Undo (Ctrl+Z)',
+                        () => _shortcut(RuangChord.undo),
+                        icon: Icons.undo_rounded,
+                      ),
+                      _snipButton(button(
+                        l('Snip PC', 'Cuplik PC'),
+                        l('Snip on PC (PrtSc)', 'Cuplik di PC (PrtSc)'),
+                        widget.canCapture
+                            ? () => _choose(RuangAction.capture)
+                            : null,
+                        icon: Icons.photo_camera_outlined,
+                      )),
+                      button(
+                        '',
+                        widget.keyboard
+                            ? l('Hide keyboard', 'Tutup keyboard')
+                            : l('Show keyboard', 'Buka keyboard'),
+                        () => _choose(RuangAction.keyboard),
+                        icon: widget.keyboard
+                            ? Icons.keyboard_hide_outlined
+                            : Icons.keyboard_outlined,
+                      ),
+                      if (crossDevice) ...[
+                        button(
+                          l('To iPad', 'Ke iPad'),
+                          l('Copy selection to iPad', 'Salin pilihan ke iPad'),
+                          widget.canCopyToPad
+                              ? () => _choose(RuangAction.copyToPad)
+                              : null,
+                          icon: Icons.file_download_outlined,
+                          tinted: true,
+                        ),
+                        button(
+                          l('From iPad', 'Dari iPad'),
+                          l('Paste from iPad', 'Tempel dari iPad'),
+                          widget.canPaste
+                              ? () => _choose(RuangAction.paste)
+                              : null,
+                          icon: Icons.file_upload_outlined,
+                          tinted: true,
+                        ),
+                      ],
+                      button(
+                        '',
+                        l('More tools', 'Alat lainnya'),
+                        () {
+                          widget.onActivity?.call();
+                          setState(() {
+                            _menu = _open = true;
+                            _dim = false;
+                          });
+                        },
+                        icon: Icons.more_horiz_rounded,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _bar(double available) {
     final l = dockLabel;
@@ -374,6 +667,31 @@ class _RuangEdgeState extends State<RuangEdge> {
                     ),
                   ),
                 const Divider(height: 10, color: _line),
+                if (widget.quickTools && widget.canType)
+                  Wrap(
+                    alignment: WrapAlignment.spaceEvenly,
+                    children: [
+                      for (final chord in const [
+                        RuangChord.backTab,
+                        RuangChord.newline,
+                        RuangChord.selectAll,
+                      ])
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: _violet,
+                            minimumSize: const Size(44, 44),
+                          ),
+                          onPressed: () => _shortcut(chord),
+                          child: Text(chord.title),
+                        ),
+                    ],
+                  ),
+                if (widget.canCopyToPad)
+                  row(
+                    Icons.file_download_outlined,
+                    l('Copy selection to iPad', 'Salin pilihan ke iPad'),
+                    RuangAction.copyToPad,
+                  ),
                 row(
                   Icons.edit_note_rounded,
                   l('Prompt drafts', 'Draf prompt'),
@@ -386,12 +704,18 @@ class _RuangEdgeState extends State<RuangEdge> {
                   RuangAction.paste,
                   enabled: widget.canPaste,
                 ),
-                row(
-                  Icons.crop_rounded,
-                  l('Capture area', 'Potong layar'),
+                _snipButton(row(
+                  Icons.photo_camera_outlined,
+                  l('Snip on PC (PrtSc)', 'Cuplik di PC (PrtSc)'),
                   RuangAction.capture,
                   enabled: widget.canCapture,
-                ),
+                )),
+                if (widget.canCropOnPad)
+                  row(
+                    Icons.crop_rounded,
+                    l('Crop on iPad', 'Potong di iPad'),
+                    RuangAction.cropOnPad,
+                  ),
                 row(
                   Icons.ios_share,
                   l('Send file', 'Kirim berkas'),
@@ -432,11 +756,21 @@ class _RuangEdgeState extends State<RuangEdge> {
   Widget build(BuildContext context) {
     final l = dockLabel;
     return SafeArea(
-      minimum: const EdgeInsets.all(5),
+      minimum: EdgeInsets.fromLTRB(5, 5, 5, math.max(5.0, widget.bottomReserve)),
       child: LayoutBuilder(
         builder: (context, c) {
           if (c.maxWidth < 54 || c.maxHeight < 44)
             return const SizedBox.shrink();
+          final count = widget.canPaste || widget.canCopyToPad ? 11 : 9;
+          final maxRows = c.maxHeight >= 140 && c.maxHeight < 146
+              ? 3
+              : ((c.maxHeight - 5) / 47).floor();
+          final columns = maxRows > 0 ? (count / maxRows).ceil() : count;
+          final quick = widget.quickTools && widget.canType &&
+              columns <= 4 && c.maxWidth >= columns * 58 + 5;
+          if (quick && !_open && !_minimized) {
+            return _quickTools(context, c, columns);
+          }
           final direct = widget.canType && c.maxHeight >= 92;
           final height = direct ? 89.0 : 44.0;
           final travel = math.max(c.maxHeight - height, 1.0);
@@ -468,8 +802,8 @@ class _RuangEdgeState extends State<RuangEdge> {
                 ),
               Positioned(
                 top: y,
-                left: _left ? 0 : null,
-                right: _left ? null : 0,
+                left: _dragX?.clamp(0.0, c.maxWidth - 44).toDouble() ??
+                    (_left ? 0 : c.maxWidth - 44),
                 child: AnimatedOpacity(
                   duration: const Duration(milliseconds: 200),
                   opacity: _dim && !_open && !keyboard ? .58 : 1,
@@ -510,7 +844,12 @@ class _RuangEdgeState extends State<RuangEdge> {
                             hint: l('Drag to move', 'Seret untuk memindahkan'),
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
-                              onTap: _toggle,
+                              onTap: quick && _minimized && !_open
+                                  ? () {
+                                      widget.onActivity?.call();
+                                      _collapse(false);
+                                    }
+                                  : _toggle,
                               onLongPress: widget.canType
                                   ? () => _choose(RuangAction.keyboard)
                                   : null,
@@ -525,18 +864,15 @@ class _RuangEdgeState extends State<RuangEdge> {
                                 final p = box.globalToLocal(d.globalPosition);
                                 setState(() {
                                   _left = p.dx < c.maxWidth / 2;
+                                  _dragX = (p.dx - 22)
+                                      .clamp(0.0, c.maxWidth - 44).toDouble();
                                   _y = ((p.dy - anchor) / travel)
                                       .clamp(0.0, 1.0)
                                       .toDouble();
                                 });
                               },
-                              onPanEnd: (_) {
-                                widget.onPosition?.call(
-                                  '${_left ? 'L' : 'R'},${_y.toStringAsFixed(4)}',
-                                );
-                                _later();
-                              },
-                              onPanCancel: _later,
+                              onPanEnd: (_) => _snap(),
+                              onPanCancel: _cancelSnap,
                               child: SizedBox.square(
                                 dimension: 44,
                                 child: Center(
