@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:flutter_hbb/mobile/widgets/ruang_home.dart';
+import 'package:flutter_hbb/common/widgets/ruang_brand.dart';
 
 void main() {
   late TextEditingController controller;
@@ -53,6 +54,41 @@ void main() {
       ),
     );
   }
+
+  testWidgets(
+      '88 branded builds show their actual build number in both layouts',
+      (tester) async {
+    for (final compact in [true, false]) {
+      await tester.pumpWidget(MaterialApp(
+          home: Center(
+              child: SizedBox(
+                  width: compact ? 174 : 260,
+                  child: RuangBrand(compact: compact, buildNumber: '88')))));
+      expect(find.text('Ruang 2.0'), findsOneWidget);
+      expect(find.text('Build 88'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester
+        .pumpWidget(const MaterialApp(home: RuangBrand(buildNumber: '')));
+    expect(find.textContaining('Build '), findsNothing);
+  });
+
+  testWidgets(
+      '88 Windows keeps space for the connection form at intermediate widths',
+      (tester) async {
+    for (final width in [363.0, 505.0, 686.0, 780.0]) {
+      await tester.pumpWidget(MaterialApp(
+          home: Center(
+              child: SizedBox(
+                  width: width,
+                  child: const RuangDesktopCard(
+                      child: SizedBox(
+                          key: ValueKey('form'), width: 360, height: 178))))));
+      expect(tester.getSize(find.byKey(const ValueKey('form'))).width,
+          greaterThanOrEqualTo(358));
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   testWidgets('Connection keyboard follows iPadOS with a dark app theme',
       (tester) async {

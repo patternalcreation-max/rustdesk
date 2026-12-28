@@ -87,12 +87,17 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           child: loadPowered(context),
         ),
       if (Platform.isWindows && !bind.isCustomClient())
-        const Padding(padding: EdgeInsets.fromLTRB(12,14,12,4),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 20, 12, 9),
           child: Column(children: [
-            RuangBrand(compact: true),
-            SizedBox(height: 12),
-            ClipRRect(borderRadius: BorderRadius.all(Radius.circular(14)),
-              child: SizedBox(width: double.infinity,height: 87,child: CustomPaint(painter: RuangHorizon()))),
+            const RuangBrand(compact: true),
+            if (isIncomingOnly || MediaQuery.sizeOf(context).width < 756)
+              const Padding(
+                padding: EdgeInsets.only(top: 15),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.all(Radius.circular(14)),
+                  child: SizedBox(width: double.infinity, height: 87,
+                    child: CustomPaint(painter: RuangHorizon()))))
           ]))
       else
         Align(alignment: Alignment.center, child: loadLogo()),

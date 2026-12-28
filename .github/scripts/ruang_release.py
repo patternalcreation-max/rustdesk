@@ -59,7 +59,7 @@ def build_windows(flutter, build):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(target / file, dest)
     run(flutter, "--no-version-check", "build", "windows", "--release", "--no-pub",
-        f"--build-number={build}", cwd=FLUTTER)
+        f"--build-number={build}", f"--dart-define=RUANG_BUILD_NUM={build}", cwd=FLUTTER)
 
 
 def check_ipa(ipa, sha, build):
@@ -128,7 +128,7 @@ def main():
         *(["--offline"] if args.offline else []), cwd=FLUTTER)
     tests = ["test/adaptive_display_test.dart"]
     tests.extend(p.relative_to(FLUTTER).as_posix() for p in sorted(FLUTTER.glob("test/ruang*_test.dart")))
-    run(flutter, "--no-version-check", "test", "--no-pub", "-r", "expanded", *tests, cwd=FLUTTER)
+    run(flutter, "--no-version-check", "test", "--no-pub", f"--dart-define=RUANG_BUILD_NUM={build}", "-r", "expanded", *tests, cwd=FLUTTER)
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         stage = Path(tmp) / target

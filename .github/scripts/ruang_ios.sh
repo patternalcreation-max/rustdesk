@@ -22,7 +22,7 @@ plist=ios/Runner/Info.plist
 plutil -replace CFBundleDisplayName -string Ruang "$plist"
 plutil -insert RUANG_GIT_SHA -string "$RUANG_GIT_SHA" "$plist"
 plutil -insert RUANG_BUILD_NUM -string "$RUANG_BUILD_NUM" "$plist"
-flutter build ios --release --no-codesign --no-pub --build-number="$RUANG_BUILD_NUM"
+flutter build ios --release --no-codesign --no-pub --build-number="$RUANG_BUILD_NUM" --dart-define="RUANG_BUILD_NUM=$RUANG_BUILD_NUM"
 git diff --exit-code -- pubspec.lock
 # CocoaPods may update its own version and local plugin checksums.
 # Require the resolved pod names, versions and dependencies to stay pinned.

@@ -5,7 +5,12 @@ const ruangTeal = Color(0xff00766e);
 const ruangMint = Color(0xff83edd0);
 
 class RuangBrand extends StatelessWidget {
-  const RuangBrand({super.key, this.inverse = false, this.compact = false});
+  const RuangBrand(
+      {super.key,
+      this.inverse = false,
+      this.compact = false,
+      this.buildNumber = const String.fromEnvironment('RUANG_BUILD_NUM')});
+  final String buildNumber;
   final bool inverse, compact;
 
   @override
@@ -28,16 +33,66 @@ class RuangBrand extends StatelessWidget {
       ),
       const SizedBox(width: 10),
       Flexible(
-        child: Text('Ruang 2.0',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: compact ? 19 : 26,
-                letterSpacing: -.8,
-                fontWeight: FontWeight.w700,
-                color: dark ? Colors.white : const Color(0xff102e32))),
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Ruang 2.0',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: compact ? 19 : 26,
+                      letterSpacing: -.8,
+                      fontWeight: FontWeight.w700,
+                      height: 1.1,
+                      color: dark ? Colors.white : const Color(0xff102e32))),
+              if (buildNumber.isNotEmpty)
+                Text('Build $buildNumber',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: compact ? 11 : 12,
+                        height: 1.25,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: .35,
+                        color: dark ? ruangMint : ruangTeal)),
+            ]),
       ),
     ]);
+  }
+}
+
+/// Keep the entire form usable as the desktop window is resized.
+class RuangDesktopCard extends StatelessWidget {
+  const RuangDesktopCard({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+            color: dark ? const Color(0xff173338) : const Color(0xffe9f6f2),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: ruangTeal.withOpacity(.18))),
+        child: LayoutBuilder(
+            builder: (_, limits) => Stack(
+                  children: [
+                    if (limits.maxWidth >= 520)
+                      PositionedDirectional(
+                          start: 370,
+                          top: 0,
+                          bottom: 0,
+                          end: 0,
+                          child: const CustomPaint(painter: RuangHorizon())),
+                    Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        heightFactor: 1,
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 360),
+                            child: child))
+                  ],
+                )));
   }
 }
 

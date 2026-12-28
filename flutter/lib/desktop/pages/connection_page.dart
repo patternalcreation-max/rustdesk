@@ -312,19 +312,9 @@ class _ConnectionPageState extends State<ConnectionPage>
             child: Column(
           children: [
             if (ruang)
-              Container(
-                margin: const EdgeInsets.only(top: 14, right: 12),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? const Color(0xff173338) : const Color(0xffe9f6f2),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: ruangTeal.withOpacity(.16))),
-                child: LayoutBuilder(builder: (_, size) => Row(children: [
-                  Flexible(child: _buildRemoteIDTextField(context)),
-                  if (size.maxWidth > 500)
-                    Expanded(child: Icon(Icons.devices_rounded, size: 69,
-                      color: ruangTeal.withOpacity(.55))),
-                ])),
+              Padding(
+                padding: const EdgeInsets.only(top: 14, right: 12),
+                child: RuangDesktopCard(child: _buildRemoteIDTextField(context)),
               )
             else
               Row(children: [Flexible(child: _buildRemoteIDTextField(context))])
@@ -393,6 +383,7 @@ class _ConnectionPageState extends State<ConnectionPage>
   /// UI for the remote ID TextField.
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
+    final ruang = isWindows && !bind.isCustomClient();
     var w = Container(
       width: 320 + 20 * 2,
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
@@ -403,7 +394,17 @@ class _ConnectionPageState extends State<ConnectionPage>
       child: Ink(
         child: Column(
           children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
+            if (ruang)
+              Padding(padding: const EdgeInsets.only(bottom: 14),
+                child: Row(children: [
+                  Expanded(child: Text(translate('Control Remote Desktop'),
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontSize: 19, fontWeight: FontWeight.w700, letterSpacing: -.4))),
+                  Tooltip(message: translate('id_input_tip'), child: const Icon(Icons.help_outline_rounded, size: 17)),
+                ]))
+            else
+              getConnectionPageTitle(context, false).marginOnly(bottom: 15),
             Row(
               children: [
                 Expanded(
@@ -479,7 +480,8 @@ class _ConnectionPageState extends State<ConnectionPage>
                           cursorColor:
                               Theme.of(context).textTheme.titleLarge?.color,
                           decoration: InputDecoration(
-                              filled: false,
+                              filled: ruang,
+                              fillColor: ruang ? Theme.of(context).colorScheme.surface : null,
                               counterText: '',
                               hintText: _idInputFocused.value
                                   ? null
@@ -570,8 +572,12 @@ class _ConnectionPageState extends State<ConnectionPage>
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                 SizedBox(
-                  height: 28.0,
+                  height: ruang ? 36.0 : 28.0,
                   child: ElevatedButton(
+                    style: ruang ? ElevatedButton.styleFrom(
+                      elevation: 0, backgroundColor: ruangTeal,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))) : null,
                     onPressed: () {
                       onConnect();
                     },
