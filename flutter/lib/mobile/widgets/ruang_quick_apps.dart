@@ -10,6 +10,8 @@ class RuangQuickApps extends ChangeNotifier {
   List<RuangApp> _latest = const [];
   // Collapsing hides tap targets without throwing away the observed MRU.
   // Matching a field still requires a fresh host focus response.
+  String? labelFor(String? token,int display) => _latest
+      .where((app)=>app.token==token && app.display==display).firstOrNull?.label;
   bool matches(String? token, int display, RegExp allowed) =>
       _latest.any((app) =>
           app.token == token &&

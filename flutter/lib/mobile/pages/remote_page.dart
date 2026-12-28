@@ -38,6 +38,7 @@ import '../widgets/ruang_link.dart';
 import '../widgets/ruang_app_fit.dart';
 import '../ruang/surface.dart';
 import '../ruang/canvas.dart';
+import '../ruang/local_clipboard.dart';
 import '../ruang/capsule.dart';
 import '../ruang/composer.dart';
 import '../widgets/ruang_quick_apps.dart';
@@ -195,7 +196,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       if(!_room || !mounted || _barPaused || !_allowed ||
           _adaptive.mode==FitMode.resolution || _appFit.enabled || _pairs.isNotEmpty) return null;
       final screen=_activeMonitor();
-      if(screen==null || !screen.virtual)return null;
+      if(screen==null || !screen.virtual || !_link.canResizeStage)return null;
       final pi=gFFI.ffiModel.pi;
       final target=pi.getDisplayRect(screen.index);
       if(target==null || target.left<0 || target.top<0)return null;
@@ -204,14 +205,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       }
       return screen;
     },
-    request:(index,target)=>bind.sessionChangeResolution(sessionId:sessionId,
-       display:index,width:target.width,height:target.height));
+    request:(index,target) async {
+      final display=_activeMonitor();
+      if(display==null || !display.virtual || display.index!=index || !_link.canResizeStage) {
+        throw const FormatException('Virtual display unavailable');
+      }
+      final reply=await _link.request('stage_resize',{'display':index,
+        'fromW':display.current.width,'fromH':display.current.height,
+        'w':target.width,'h':target.height});
+      if(reply==null)throw const FormatException('Stage request declined');
+    });
   final _composeText = TextEditingController();
   Timer? _resumeProbe, _calloutTimer;
   bool _callout = false;
   VoidCallback? _closeLocal;
-  bool _didAutoCompose = false;
-  bool _chatMode = true;
+  final _chatDisabled=<String>{};
+  String? _autoComposedField;
   final _localShield = RuangLocalShield();
   Timer? _barRelease, _lastPickTimer, _afterPasteTimer;
   String? _lastPick;
@@ -656,7 +665,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // The software Return key in a verified chat mirrors New line.
       // Keep terminal, search boxes and physical keyboards on their own path.
       final field = _room ? _typing.current : null;
-      if (field != null && _knownChat(field)) {
+      if (field != null && _chatEnabled(field)) {
         unawaited(_chatKey(field, submit: false));
         return;
       }

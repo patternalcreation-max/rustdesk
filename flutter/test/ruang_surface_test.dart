@@ -1,11 +1,14 @@
 import 'package:flutter_hbb/mobile/widgets/adaptive_display.dart';
 import 'dart:convert';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/mobile/ruang/local_clipboard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_navigation.dart';
 import 'package:flutter_hbb/mobile/ruang/surface.dart';
 import 'package:flutter_hbb/mobile/ruang/capsule.dart';
+import 'package:flutter_hbb/mobile/ruang/canvas.dart';
 import 'package:flutter_hbb/mobile/ruang/composer.dart';
 
 void main() {
@@ -69,6 +72,59 @@ void main() {
     expect(current, (width: 1280, height: 960));
   });
 
+  testWidgets(
+      '88 system editor Copy and Cut use only the local iPad channel in session',
+      (t) async {
+    final api = t.binding.defaultBinaryMessenger;
+    final writes = <String>[];
+    const local = MethodChannel('ruang/ipad');
+    api.setMockMethodCallHandler(local, (m) async {
+      expect(m.method, 'copyLocalText');
+      writes.add(utf8.decode(m.arguments as Uint8List));
+      return true;
+    });
+    addTearDown(() => api.setMockMethodCallHandler(local, null));
+    api.setMockMethodCallHandler(SystemChannels.platform, (m) async {
+      if (m.method == 'Clipboard.setData') writes.add('system');
+      return null;
+    });
+    addTearDown(
+        () => api.setMockMethodCallHandler(SystemChannels.platform, null));
+    final messenger = RuangClipboardMessenger(api);
+    final bridge =
+        MethodChannel('flutter/platform', const JSONMethodCodec(), messenger);
+    await bridge.invokeMethod<void>('Clipboard.setData', {'text': 'outside'});
+    RuangClipboardMessenger.active = true;
+    addTearDown(() => RuangClipboardMessenger.active = false);
+    await bridge.invokeMethod<void>('Clipboard.setData', {'text': 'test iPad'});
+    expect(writes, ['system', 'test iPad']);
+    expect(ruangPassiveClipboard(true, ''), false);
+    expect(ruangPassiveClipboard(true, 'Windows'), false);
+    expect(ruangPassiveClipboard(false, 'Windows'), true);
+  });
+
+  testWidgets(
+      '88 middle bezel passes taps and vertical drags, claims inward pulls',
+      (t) async {
+    var taps = 0, pulls = 0;
+    double scroll = 0;
+    await t.pumpWidget(MaterialApp(
+        home: Stack(fit: StackFit.expand, children: [
+      GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => taps++,
+          onVerticalDragUpdate: (d) => scroll += d.delta.dy),
+      RuangBezel(onLeft: () => pulls++, onRight: () => pulls++),
+    ])));
+    await t.tapAt(const Offset(8, 300));
+    await t.dragFrom(const Offset(792, 300), const Offset(0, 60));
+    expect(taps, 1);
+    expect(scroll, greaterThan(0));
+    await t.dragFrom(const Offset(8, 300), const Offset(80, 0));
+    await t.dragFrom(const Offset(8, 30), const Offset(80, 0));
+    expect(pulls, 1);
+  });
+
   test('88 Stage fits rightmost monitor, swaps pixels without changing DPI',
       () {
     final plan = RuangStage.forTablet(const Size(834, 1210), retina: true);
@@ -99,6 +155,36 @@ void main() {
     expect(RuangDraft.allowed('a\nb', modern: false), isFalse);
     expect(RuangDraft.allowed('a\nb', modern: true), isTrue);
     expect(RuangDraft.allowed('x' * 524289, modern: true), isFalse);
+  });
+
+  test('88 transport rejects control characters even outside the draft editor',
+      () async {
+    final sent = <String>[];
+    late RuangLink link;
+    link = RuangLink(
+        allowed: () => true,
+        capabilities: () => 971,
+        capabilitiesV2: () => 1,
+        send: (m) async {
+          sent.add(m);
+          final data = jsonDecode(m)['v'] as Map;
+          link.accept(jsonEncode({
+            'op': data['op'],
+            'id': data['id'],
+            'ok': true,
+            'pasted': true
+          }));
+        });
+    for (final input in ['a\u001b', 'a\u0085', 'a\u2028', 'a\tb']) {
+      final field = RuangField({
+        'token': 'w',
+        'field': 'f',
+        'state': 'editable',
+        if (input.contains('\t')) 'profile': 'terminal'
+      });
+      expect(await link.compose(input, field, valid: () => true), isNull);
+    }
+    expect(sent, isEmpty);
   });
 
   test('88 Unicode compose sequences chunks before final paste', () async {
@@ -144,7 +230,7 @@ void main() {
   testWidgets(
       '88 capsule collapses, exposes controls and handles narrow keyboard',
       (t) async {
-    var opened = 0;
+    var opened = 0, submissions = 0;
     Widget scene(bool keyboard) => MaterialApp(
             home: Material(
                 child: Center(
@@ -158,6 +244,7 @@ void main() {
                         onAction: (_) {},
                         onChord: (_) {},
                         onCompose: () {},
+                        onSubmit: () => submissions++,
                         onControls: () {
                           opened++;
                         },
@@ -170,6 +257,11 @@ void main() {
     await t.pumpWidget(scene(false));
     await t.tap(find.byKey(const Key('ruang-live')));
     expect(opened, 1);
+    final send = find.text('Hold to send');
+    await t.tap(send);
+    expect(submissions, 0);
+    await t.longPress(send);
+    expect(submissions, 1);
     await t.pump(const Duration(seconds: 4));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('ruang-pill')), findsOneWidget);

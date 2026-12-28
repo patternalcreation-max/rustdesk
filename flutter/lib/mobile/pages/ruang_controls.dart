@@ -311,9 +311,20 @@ extension _RuangControls on _RemotePageState {
                                         SwitchListTile.adaptive(
                                             title: Text(l('Chat shortcuts',
                                                 'Pintasan chat')),
-                                            value: _chatMode,
-                                            onChanged: (v) =>
-                                                update(() => _chatMode = v)),
+                                            value:
+                                                _chatEnabled(_typing.current!),
+                                            onChanged: (v) => update(() {
+                                                  final field = _typing.current;
+                                                  final name = field == null
+                                                      ? null
+                                                      : _chatName(field);
+                                                  if (name == null) return;
+                                                  if (v) {
+                                                    _chatDisabled.remove(name);
+                                                  } else {
+                                                    _chatDisabled.add(name);
+                                                  }
+                                                })),
                                       tool(
                                           Icons.grid_view_rounded,
                                           l('Windows', 'Jendela'),

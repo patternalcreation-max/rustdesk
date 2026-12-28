@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/ruang_app_icon.dart';
+import '../widgets/ruang_app_bar.dart' show RuangHoldToSend;
 import '../widgets/ruang_dock.dart' show dockLabel;
 import '../widgets/ruang_edge.dart' show RuangAction, RuangChord;
 import '../widgets/ruang_navigation.dart' show RuangApp;
@@ -40,6 +41,7 @@ class RuangLivingCapsule extends StatefulWidget {
       required this.onTop,
       this.onInteraction,
       this.onSubmit,
+      this.chatIdentity,
       this.onNewline,
       this.onCopy,
       this.onSnip,
@@ -54,6 +56,7 @@ class RuangLivingCapsule extends StatefulWidget {
       this.favorites = const []});
   final List<RuangApp> apps;
   final String? active;
+  final Object? chatIdentity;
   final bool keyboard, onTop, haptics, canType, canPaste, canApps, showKeys;
   final List<RuangChord> favorites;
   final ValueChanged<RuangApp> onPick;
@@ -251,8 +254,10 @@ class _LivingState extends State<RuangLivingCapsule> {
                                     Icons.subdirectory_arrow_left_rounded,
                                     w.onNewline),
                               if (w.onSubmit != null)
-                                _button(l('Send', 'Kirim'),
-                                    Icons.arrow_circle_up_rounded, w.onSubmit),
+                                RuangHoldToSend(
+                                    key: ValueKey(w.chatIdentity),
+                                    width: 108,
+                                    submit: w.onSubmit),
                               if (tiny && w.showKeys) ...keys,
                               if (w.keyboard)
                                 for (final k

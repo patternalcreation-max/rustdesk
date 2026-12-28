@@ -26,6 +26,7 @@ import 'package:window_manager/window_manager.dart';
 import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
+import 'mobile/ruang/local_clipboard.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
@@ -37,7 +38,11 @@ late List<String> kBootArgs;
 
 Future<void> main(List<String> args) async {
   earlyAssert();
-  WidgetsFlutterBinding.ensureInitialized();
+  if (!isWeb && Platform.isIOS) {
+    RuangIOSBinding();
+  } else {
+    WidgetsFlutterBinding.ensureInitialized();
+  }
 
   debugPrint("launch args: $args");
   kBootArgs = List.from(args);

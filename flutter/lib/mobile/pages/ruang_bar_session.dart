@@ -102,6 +102,7 @@ extension _RuangBarSession on _RemotePageState {
             ctrl:word,shift:select,alt:false,command:false);
       },
       onNewline:chat==null ? null:()=>unawaited(_chatKey(chat, submit:false)),
+      chatIdentity:chat,
       onSubmit:chat==null ? null:()=>unawaited(_chatKey(chat,submit:true)));
 
   Future<void> _pickWindow(RuangApp app) async {

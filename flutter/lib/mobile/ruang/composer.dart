@@ -1,26 +1,15 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../widgets/ruang_link.dart' show RuangDraft;
 import '../widgets/ruang_dock.dart' show dockLabel;
 import '../widgets/ruang_pasteboard_stub.dart'
     if (dart.library.ffi) '../widgets/ruang_pasteboard.dart';
 
+export '../widgets/ruang_link.dart' show RuangDraft;
+
 class RuangFocusExpired implements Exception {
   const RuangFocusExpired();
-}
-
-class RuangDraft {
-  static bool allowed(String text,
-      {required bool modern, bool terminal = false}) {
-    if (text.isEmpty ||
-        text.length > 524288 ||
-        text.contains(
-            RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]')))
-      return false;
-    if ((terminal || !modern) && text.contains(RegExp(r'[\r\n\t\u2028\u2029]')))
-      return false;
-    return modern || utf8.encode(jsonEncode(text)).length <= 60000;
-  }
 }
 
 class RuangFloatingComposer extends StatefulWidget {

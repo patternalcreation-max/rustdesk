@@ -14,11 +14,13 @@ class RuangLink {
     required this.send,
     this.capabilitiesV2,
     this.allowSnip,
+    this.allowStage,
   });
   final bool Function() allowed;
   final int Function() capabilities;
   final int Function()? capabilitiesV2;
-  final bool Function()? allowSnip;
+  final bool Function()? allowSnip, allowStage;
+  bool get canResizeStage => supports(64) && allowStage?.call() == true;
   bool get canSnip => supports(512) && allowSnip?.call() == true;
   final Future<void> Function(String message) send;
 
@@ -40,11 +42,9 @@ class RuangLink {
     bool live() => epoch == start && canCompose && valid();
     if (!live() ||
         !field.verified ||
-        text.isEmpty ||
-        text.length > 524288 ||
-        text.contains('\u0000') ||
-        (field.terminal && text.contains(RegExp(r'[\r\n\u2028\u2029]'))))
+        !RuangDraft.allowed(text, modern: true, terminal: field.terminal)) {
       return null;
+    }
     final data = <String, dynamic>{
       'token': field.token,
       'field': field.field,
@@ -89,7 +89,9 @@ class RuangLink {
       'copy': 512,
       'readcopy': 512,
       'snip_capture': 512,
+      'stage_resize': 64,
     };
+    if (op == 'stage_resize' && !canResizeStage) return Future.value();
     if (op == 'snip_capture' && !canSnip) return Future.value();
     final composing = op == 'compose_chunk' || op == 'compose_deliver';
     if (composing && !canCompose) return Future.value();
@@ -121,6 +123,7 @@ class RuangLink {
       if (!_pending.containsKey(id)) return;
       try {
         if (!supports(mask) ||
+            (op == 'stage_resize' && !canResizeStage) ||
             (composing && !canCompose) ||
             (op == 'snip_capture' && !canSnip)) {
           _finish(id, null);
@@ -174,6 +177,20 @@ class RuangLink {
   void dispose() {
     _disposed = true;
     invalidate();
+  }
+}
+
+class RuangDraft {
+  static bool allowed(String text,
+      {required bool modern, bool terminal = false}) {
+    if (text.isEmpty ||
+        text.length > 524288 ||
+        text.contains(
+            RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]')))
+      return false;
+    if ((terminal || !modern) && text.contains(RegExp(r'[\r\n\t\u2028\u2029]')))
+      return false;
+    return modern || utf8.encode(jsonEncode(text)).length <= 60000;
   }
 }
 

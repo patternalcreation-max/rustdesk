@@ -154,7 +154,7 @@ List<Widget> _chatKeys(
         ),
       ),
     if (submit != null)
-      _HoldToSend(
+      RuangHoldToSend(
         key: ValueKey((identity, locked)),
         width: sendWidth,
         submit: locked ? null : submit,
@@ -195,16 +195,16 @@ Widget _keyFace(double width, IconData icon, String text,
   );
 }
 
-class _HoldToSend extends StatefulWidget {
-  const _HoldToSend({super.key, required this.width, required this.submit});
+class RuangHoldToSend extends StatefulWidget {
+  const RuangHoldToSend({super.key, required this.width, required this.submit});
   final double width;
   final VoidCallback? submit;
 
   @override
-  State<_HoldToSend> createState() => _HoldToSendState();
+  State<RuangHoldToSend> createState() => RuangHoldToSendState();
 }
 
-class _HoldToSendState extends State<_HoldToSend>
+class RuangHoldToSendState extends State<RuangHoldToSend>
     with SingleTickerProviderStateMixin {
   late final _progress = AnimationController(
     vsync: this,

@@ -19,23 +19,27 @@ class RuangBezel extends StatelessWidget {
               right: left ? null : 0,
               width: 14,
               child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
+                  // Participate in the horizontal drag arena while letting
+                  // taps and vertical scrollbars reach the desktop beneath.
+                  behavior: HitTestBehavior.translucent,
                   onHorizontalDragStart: (_) => travel = 0,
                   onHorizontalDragUpdate: (d) =>
                       travel += d.delta.dx * (left ? 1 : -1),
                   onHorizontalDragEnd: (_) {
                     if (travel > 22) fire();
                   },
-                  child: Center(
-                      child: Container(
-                          width: 3,
-                          height: 45,
-                          decoration: BoxDecoration(
-                              color: Colors.white38,
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: const [
-                                BoxShadow(color: Colors.black26, blurRadius: 3)
-                              ])))));
+                  child: IgnorePointer(
+                      child: Center(
+                          child: Container(
+                              width: 3,
+                              height: 45,
+                              decoration: BoxDecoration(
+                                  color: Colors.white38,
+                                  borderRadius: BorderRadius.circular(8),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                        color: Colors.black26, blurRadius: 3)
+                                  ]))))));
         }
 
         return Stack(children: [

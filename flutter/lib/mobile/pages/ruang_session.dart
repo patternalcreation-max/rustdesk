@@ -58,6 +58,7 @@ extension _RuangSession on _RemotePageState {
   bool get _canInsert =>
       _clipboard &&
       !_nav.blocked &&
+      (_typing.current?.terminal!=true || _link.canCompose) &&
       (_caps == 0 || (_link.supports(8) && _typing.current?.verified == true));
   String _pref(String key) => bind.mainGetLocalOption(key: 'ruang-ipad-$key');
   void _save(String key, String value) =>
@@ -65,6 +66,7 @@ extension _RuangSession on _RemotePageState {
 
   void _startRoom() {
     _room = true;
+    RuangClipboardMessenger.active = true;
     _quick = RuangQuickApps();
     _fastTaps = _pref('fast-taps') != 'N';
     _assistSelection = _pref('selection-assist') != 'N';
@@ -81,6 +83,8 @@ extension _RuangSession on _RemotePageState {
       capabilities: () => _caps,
       allowSnip: () => _room && _pcCapture && _clipboard &&
           gFFI.ffiModel.pi.platformAdditions['ruang_snip_png_v1']==true,
+      allowStage: () => _room && _allowed && !_barPaused &&
+          gFFI.ffiModel.pi.platformAdditions['ruang_stage_resize_v1']==true,
       capabilitiesV2: () {
         final value=gFFI.ffiModel.pi.platformAdditions['ruang_caps_v2'];
         return value is int && value>=0 ? value : 0;
@@ -289,6 +293,7 @@ extension _RuangSession on _RemotePageState {
 
   void _endRoom() {
     _room = false;
+    RuangClipboardMessenger.active = false;
     _barRelease?.cancel();
     _lastPickTimer?.cancel();
     _resumeProbe?.cancel();
@@ -327,6 +332,7 @@ extension _RuangSession on _RemotePageState {
     if (!_room || _roomBlocked || !_allowed) return;
     final c = gFFI.canvasModel;
     if (!field.editable) {
+      _autoComposedField=null;
       c.ruangCaret = null;
       if (field.state == 'protected') _bookmark = null;
       if (_showEdit &&
@@ -349,9 +355,10 @@ extension _RuangSession on _RemotePageState {
         field.rect ??
         Rect.fromCenter(center: gFFI.cursorModel.offset, width: 1, height: 2);
     _roomUpdate();
-    if (_prefs.enabled('auto-compose') && _chatMode && _knownChat(field) &&
-        !_didAutoCompose && !external && !_png.hasImage && !_roomKeyboardVisible) {
-      _didAutoCompose=true;
+    if (_autoComposedField != field.field) _autoComposedField=null;
+    if (_prefs.enabled('auto-compose') && _chatEnabled(field) &&
+        _autoComposedField == null && !external && !_png.hasImage && !_roomKeyboardVisible) {
+      _autoComposedField=field.field;
       _compose();
     } else if (_roomKeyboardVisible) {
       c.revealRuangCaret();
@@ -430,6 +437,12 @@ extension _RuangSession on _RemotePageState {
         !_materials.active ||
         !identical(_typing.current, field))
       return false;
+    if(field.terminal) {
+      final reply=await _link.compose(text,field,restore:_prefs.enabled('restore-pc'),
+        valid:()=>_room && !_barPaused && _canInsert && _materials.active && identical(_typing.current,field));
+      _typing.cancel();
+      return reply!=null;
+    }
     final reply = await _link.request('insert', {
       'text': text,
       'field': field.field,
@@ -452,6 +465,10 @@ extension _RuangSession on _RemotePageState {
       clientClose(sessionId, gFFI);
   }
 
+  String? _chatName(RuangField field) => _quick.labelFor(field.token,
+    gFFI.ffiModel.pi.currentDisplay)?.replaceFirst(RegExp(r' [0-9]+$'),'');
+  bool _chatEnabled(RuangField field) => _knownChat(field) && !_chatDisabled.contains(_chatName(field));
+
   bool _knownChat(RuangField field) =>
       field.verified && _quick.matches(
         field.token, gFFI.ffiModel.pi.currentDisplay,
@@ -465,7 +482,7 @@ extension _RuangSession on _RemotePageState {
     final input = _nav.inputEpoch, connection = _link.epoch;
     bool valid() => mounted && _room && !_barPaused && _canToggleBar && !_png.hasImage &&
         input == _nav.inputEpoch && connection == _link.epoch &&
-        identical(_typing.current, field) && _knownChat(field) &&
+        identical(_typing.current, field) && _chatEnabled(field) &&
         (!_textController.value.composing.isValid ||
             _textController.value.composing.isCollapsed);
     if (!valid()) return;
@@ -760,7 +777,7 @@ void _clearReturn() {
     if (!_room || _roomBlocked || _selection.active || _appFit.touching ||
         !_png.available || !_capture || isSpecialHoldDragActive) return;
     final field = paste ? _typing.current : null;
-    if (paste && field?.verified != true) return;
+    if (paste && (field?.verified != true || field?.terminal==true)) return;
     final epoch = _nav.inputEpoch;
     final display = gFFI.ffiModel.pi.currentDisplay;
     _glide.stop();
@@ -817,7 +834,7 @@ void _clearReturn() {
         final field = _typing.current;
         final chat = !blocked && !_png.hasImage &&
             MediaQuery.sizeOf(context).width >= 240 &&
-            field != null && _chatMode && _knownChat(field) ? field : null;
+            field != null && _chatEnabled(field) ? field : null;
         final returnBar = _showAfterPaste && showDock && !blocked && !_png.hasImage;
         final top = !hasKeyboard && _barOnTop && !_png.hasImage && !returnBar;
         final safe = MediaQuery.viewPaddingOf(context);
@@ -890,7 +907,7 @@ void _clearReturn() {
                 left: 12, right: 12,
                 child: Center(child: temporaryStrip(RuangImageStrip(
                   image: _png,
-                  verified: _typing.current?.verified == true,
+                  verified: _typing.current?.verified == true && _typing.current?.terminal != true,
                   onCopy: () => unawaited(_sendImage(paste: false)),
                   onPaste: () => unawaited(_sendImage(paste: true)),
                 ))),
