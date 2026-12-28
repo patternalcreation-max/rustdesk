@@ -162,6 +162,16 @@ enum Request {
 }
 
 impl Request {
+    fn reads_clipboard(&self) -> bool {
+        matches!(
+            self,
+            Self::Copy { .. }
+                | Self::ReadCopy { .. }
+                | Self::SelectionCapture { .. }
+                | Self::SnipCapture { .. }
+        )
+    }
+
     fn poll(&self) -> bool {
         matches!(self, Self::Windows { .. } | Self::Foreground { .. })
     }
@@ -360,13 +370,7 @@ impl Marker {
     }
 
     pub(crate) fn reads_clipboard(&self) -> bool {
-        matches!(
-            self.job.request,
-            Request::Copy { .. }
-                | Request::ReadCopy { .. }
-                | Request::SelectionCapture { .. }
-                | Request::SnipCapture { .. }
-        )
+        self.job.request.reads_clipboard()
     }
 
     pub(crate) fn dispatch(mut self, click: &mut Click) {
@@ -385,6 +389,7 @@ struct Gate {
     revoked: AtomicBool,
     clipboard: AtomicBool,
     clipboard_epoch: AtomicU64,
+    capture_epoch: AtomicU64,
     focus: AtomicU64,
 }
 
@@ -392,17 +397,27 @@ impl Gate {
     fn set_clipboard(&self, enabled: bool) {
         if self.clipboard.swap(enabled, Ordering::AcqRel) && !enabled {
             self.clipboard_epoch.fetch_add(1, Ordering::AcqRel);
+            self.capture_epoch.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    fn epoch(&self, request: &Request) -> u64 {
+        if request.reads_clipboard() {
+            self.capture_epoch.load(Ordering::Acquire)
+        } else {
+            self.clipboard_epoch.load(Ordering::Acquire)
+        }
+    }
+
+    fn clipboard_allowed(&self, job: &Job) -> bool {
+        self.clipboard.load(Ordering::Acquire) && self.epoch(&job.request) == job.clipboard_epoch
     }
 
     fn valid(&self, job: &Job) -> bool {
         if self.revoked.load(Ordering::Acquire) {
             return false;
         }
-        let clipboard = || {
-            self.clipboard.load(Ordering::Acquire)
-                && self.clipboard_epoch.load(Ordering::Acquire) == job.clipboard_epoch
-        };
+        let clipboard = || self.clipboard_allowed(job);
         match job.request {
             Request::Focus { id, .. } => {
                 self.focus.load(Ordering::Acquire) == id && job.start.elapsed() < FOCUS_TIMEOUT
@@ -426,6 +441,28 @@ impl Gate {
             }
             _ => job.start.elapsed() < DESKTOP_TIMEOUT,
         }
+    }
+
+    fn reply_ok(
+        &self,
+        job: &Job,
+        result: Option<&Value>,
+        current: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        // Once Windows has queued the shortcut, later input can cancel another
+        // paste but cannot undo this one. Never suggest retrying it.
+        if matches!(
+            job.request,
+            Request::ComposeDeliver { .. } | Request::ImagePaste { .. }
+        ) && result.is_some_and(|v| v["pasted"] == true)
+        {
+            return (!self.revoked.load(Ordering::Acquire) && self.clipboard_allowed(job))
+                .then_some(true);
+        }
+        if !self.valid(job) {
+            return None;
+        }
+        Some(result.is_some() && current())
     }
 }
 
@@ -464,7 +501,8 @@ impl Worker {
             loop {
                 // An abandoned upload must expire even on an otherwise idle connection.
                 let epoch = || gate.clipboard_epoch.load(Ordering::Acquire);
-                let pending_copy = copy.pending(epoch(), Instant::now());
+                let pending_copy =
+                    copy.pending(gate.capture_epoch.load(Ordering::Acquire), Instant::now());
                 let pending_draft = draft.pending(epoch(), Instant::now());
                 let next =
                     if image.pending(epoch(), Instant::now()) || pending_copy || pending_draft {
@@ -612,10 +650,9 @@ impl Worker {
                 } else {
                     None
                 };
-                if !gate.valid(&job) {
+                let Some(ok) = gate.reply_ok(&job, result.as_ref(), current) else {
                     continue;
-                }
-                let ok = result.is_some() && current();
+                };
                 let result = result.filter(|_| ok);
                 let mut data = result.unwrap_or_else(|| {
                     if op == "focus" {
@@ -656,6 +693,7 @@ pub(crate) struct Host {
     last: u64,
     worker: Option<Worker>,
     clipboard_revoked: Option<Instant>,
+    capture_revoked: Option<Instant>,
 }
 
 impl Host {
@@ -717,10 +755,10 @@ impl Host {
         Some(Marker {
             sender: sender.clone(),
             job: Job {
+                clipboard_epoch: worker.gate.epoch(&request),
                 request,
                 display: None,
                 start: Instant::now(),
-                clipboard_epoch: worker.gate.clipboard_epoch.load(Ordering::Acquire),
                 click: None,
             },
         })
@@ -739,6 +777,13 @@ impl Host {
         }
     }
 
+    pub(crate) fn invalidate_captures(&mut self) {
+        self.capture_revoked = Some(Instant::now());
+        if let Some(worker) = &self.worker {
+            worker.gate.capture_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     pub(crate) fn accepts_reply(&self, sent: Instant, payload: &str, can_copy: bool) -> bool {
         if !self
             .worker
@@ -748,18 +793,18 @@ impl Host {
             return false;
         }
         // Revocation can race a completed reply already waiting in the network queue.
-        if can_copy && !self.clipboard_revoked.is_some_and(|when| sent <= when) {
+        let revoked = self.clipboard_revoked.is_some_and(|when| sent <= when);
+        if can_copy && !revoked && !self.capture_revoked.is_some_and(|when| sent <= when) {
             return true;
         }
         #[derive(Deserialize)]
         struct Header<'a> {
             op: &'a str,
         }
-        serde_json::from_str::<Header>(payload).is_ok_and(|h| {
-            !matches!(
-                h.op,
-                "copy" | "readcopy" | "selection_capture" | "snip_capture"
-            )
+        serde_json::from_str::<Header>(payload).is_ok_and(|h| match h.op {
+            "copy" | "readcopy" | "selection_capture" | "snip_capture" => false,
+            "compose_deliver" | "imagepaste" => !revoked,
+            _ => true,
         })
     }
 
@@ -895,6 +940,29 @@ mod tests {
     }
 
     #[test]
+    fn ruang_removed_display_invalidates_in_flight_snips_and_queued_ticket_replies() {
+        let mut host = Host::default();
+        let raw = r#"{"op":"snip_capture","id":1,"display":0,"x":0,"y":0,"w":5,"h":5}"#;
+        let job = host.request(raw, true, |_, _| false).unwrap().job;
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        assert!(gate.valid(&job));
+        let mut copy = selection::Transfer::default();
+        let ticket = copy.store(job.clipboard_epoch, "png", vec![1]).unwrap();
+        host.invalidate_captures();
+        assert!(!gate.valid(&job));
+        assert!(!host.accepts_reply(job.start, raw, true));
+        assert!(!host.accepts_reply(job.start, r#"{"op":"readcopy","id":2}"#, true));
+        let read = json!({"op":"readcopy","id":3,"ticket":ticket["ticket"],"index":0});
+        let next = host
+            .request(&read.to_string(), true, |_, _| false)
+            .unwrap()
+            .job;
+        assert!(copy
+            .read(next.clipboard_epoch, ticket["ticket"].as_str().unwrap(), 0)
+            .is_none());
+    }
+
+    #[test]
     fn ruang_snip_and_selection_use_only_current_authorized_display_and_clipboard() {
         let snip = r#"{"op":"snip_capture","id":1,"display":1,"x":-25,"y":20,"w":25,"h":20}"#;
         let selection = r#"{"op":"selection_capture","id":2}"#;
@@ -990,6 +1058,31 @@ mod tests {
         assert!(gate.valid(&image.job));
         host.cancel_focus();
         assert!(!gate.valid(&image.job));
+    }
+
+    #[test]
+    fn ruang_compose_receipt_survives_later_input_but_not_revocation() {
+        let mut host = Host::default();
+        let key = uuid::Uuid::new_v4().to_string();
+        let request = json!({"op":"compose_deliver","id":1,"token":key,"field":key,"text":"draft"});
+        let job = host
+            .request(&request.to_string(), true, |_, _| false)
+            .unwrap()
+            .job;
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        let committed = json!({"pasted":true,"restored":false});
+        host.cancel_focus();
+        assert!(!gate.valid(&job));
+        assert_eq!(gate.reply_ok(&job, None, || false), None);
+        assert_eq!(gate.reply_ok(&job, Some(&committed), || false), Some(true));
+        host.invalidate_captures();
+        let receipt = r#"{"op":"compose_deliver","id":1,"pasted":true}"#;
+        assert!(host.accepts_reply(job.start, receipt, false));
+        host.revoke_clipboard();
+        assert!(!host.accepts_reply(job.start, receipt, true));
+        assert_eq!(gate.reply_ok(&job, Some(&committed), || true), None);
+        host.revoke();
+        assert_eq!(gate.reply_ok(&job, Some(&committed), || true), None);
     }
 
     #[test]

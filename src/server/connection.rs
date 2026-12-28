@@ -2636,6 +2636,12 @@ impl Connection<'_> {
     }
 
     #[cfg(all(windows, feature = "flutter"))]
+    fn ruang_monitor_subscribed(server: &Server, id: i32, display: usize) -> bool {
+        let name = video_service::get_service_name(VideoSource::Monitor, display);
+        server.services.get(&name).is_some_and(|s| s.is_subed(id))
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
     fn ruang_request(&mut self, raw: &str) {
         if !self.is_authed_remote_conn()
             || !self.peer_keyboard_enabled()
@@ -2659,7 +2665,13 @@ impl Connection<'_> {
             if marker.reads_clipboard() && !self.can_send_clipboard() {
                 return;
             }
-            marker.bind_display(self.display_idx, super::display_service::get_display_info);
+            marker.bind_display(self.display_idx, |display| {
+                let server = self.server.upgrade()?;
+                if !Self::ruang_monitor_subscribed(&server.read().unwrap(), self.inner.id(), display) {
+                    return None;
+                }
+                display_service::get_display_info(display)
+            });
             // A non-iOS controller can opt into Ruang after login too.
             if self.ruang_passive_clipboard_sync {
                 self.ruang_passive_clipboard_sync = false;
@@ -4951,7 +4963,10 @@ impl Connection<'_> {
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
         #[cfg(all(windows, feature = "flutter"))]
-        self.ruang.cancel_focus();
+        {
+            self.ruang.cancel_focus();
+            self.ruang.invalidate_captures();
+        }
         self.display_idx = display_idx;
         true
     }
@@ -5037,6 +5052,11 @@ impl Connection<'_> {
                 lock.capture_displays(self.inner.clone(), video_source, &valid_set, true, true);
             }
             self.multi_ui_session = lock.get_subbed_displays_count(self.inner.id()) > 1;
+            // CaptureDisplays can remove a monitor without changing display_idx.
+            #[cfg(all(windows, feature = "flutter"))]
+            if !Self::ruang_monitor_subscribed(&lock, self.inner.id(), self.display_idx) {
+                self.ruang.invalidate_captures();
+            }
             if self.follow_remote_window {
                 lock.subscribe(
                     NAME_WINDOW_FOCUS,
@@ -8087,6 +8107,23 @@ mod test {
                 expected
             );
         }
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    #[test]
+    fn ruang_snap_requires_subscription_even_if_display_index_is_unchanged() {
+        let server = crate::server::new_for_test();
+        let mut server = server.write().unwrap();
+        let conn = ConnInner::default();
+        for index in [0, 1] {
+            let name = video_service::get_service_name(VideoSource::Monitor, index);
+            server.add_service(Box::new(GenericService::new(name, false)));
+        }
+        server.capture_displays(conn.clone(), VideoSource::Monitor, &[0], true, true);
+        assert!(Connection::ruang_monitor_subscribed(&server, conn.id(), 0));
+        server.capture_displays(conn.clone(), VideoSource::Monitor, &[1], true, true);
+        assert!(!Connection::ruang_monitor_subscribed(&server, conn.id(), 0));
+        assert!(Connection::ruang_monitor_subscribed(&server, conn.id(), 1));
     }
 
     #[cfg(all(windows, feature = "flutter"))]

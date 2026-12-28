@@ -487,7 +487,13 @@ fn send_chord(letter: u8, shift: bool) -> bool {
             hbb_common::log::trace!("Ruang could not release all shortcut keys");
         }
     }
-    sent == keys.len()
+    shortcut_issued(sent, keys.len())
+}
+
+fn shortcut_issued(sent: usize, total: usize) -> bool {
+    // The letter is the final key-down. A short batch missing only releases
+    // can already have initiated the paste, even if release cleanup failed.
+    sent >= total / 2
 }
 
 fn confirm_click(
@@ -548,6 +554,15 @@ fn read_only(element: &IUIAutomationElement) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_shortcut_counts_the_letter_down_even_if_key_up_is_partial() {
+        for (total, letter_down) in [(4, 2), (6, 3)] {
+            for sent in 0..=total {
+                assert_eq!(shortcut_issued(sent, total), sent >= letter_down);
+            }
+        }
+    }
 
     #[test]
     fn ruang_image_paste_rechecks_focus_and_never_retries() {

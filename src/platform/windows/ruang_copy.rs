@@ -29,8 +29,12 @@ use winapi::um::{
         VK_SHIFT,
     },
 };
-use windows::Win32::UI::Accessibility::{
-    IUIAutomationElement, IUIAutomationTextPattern, UIA_TextPatternId,
+use windows::Win32::{
+    System::Variant::VT_BOOL,
+    UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationTextPattern, UIA_IsTextPatternAvailablePropertyId,
+        UIA_TextPatternId,
+    },
 };
 
 const CHUNK: usize = 12_000;
@@ -95,11 +99,11 @@ impl Transfer {
         if !ready() {
             return None;
         }
-        let selected = selected_text(element);
+        let selected = selected_text(element)?;
         if !active() || !focus.same_source(shelf, &source)? || !active() {
             return None;
         }
-        if let Some(text) = selected {
+        if let Selection::Text(text) = selected {
             return self.store(epoch, "text", text.into_bytes());
         }
         // Ctrl+C interrupts a process when no terminal selection exists.
@@ -175,10 +179,34 @@ impl Transfer {
     }
 }
 
+enum Selection {
+    Text(String),
+    NoTextPattern,
+}
+
+fn selected_range(value: &[u16]) -> Option<Selection> {
+    if value.is_empty() || value.len() > MAX_BYTES {
+        return None;
+    }
+    let text = String::from_utf16(value).ok()?;
+    (!text.contains('\0')).then_some(Selection::Text(text))
+}
+
 // Only this explicit copy request may read UIA text. Never ask for the
 // entire document, value pattern or neighboring controls.
-fn selected_text(element: &IUIAutomationElement) -> Option<String> {
+fn selected_text(element: &IUIAutomationElement) -> Option<Selection> {
     unsafe {
+        // An empty selection or a failing provider must not fall through to
+        // line copy or an integrated terminal's interrupt shortcut.
+        let available = element
+            .GetCurrentPropertyValue(UIA_IsTextPatternAvailablePropertyId)
+            .ok()?;
+        if available.vt() != VT_BOOL || element.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+        if !bool::try_from(&available).ok()? {
+            return Some(Selection::NoTextPattern);
+        }
         let pattern = element
             .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
             .ok()?;
@@ -188,11 +216,7 @@ fn selected_text(element: &IUIAutomationElement) -> Option<String> {
         }
         let range = ranges.GetElement(0).ok()?;
         let value = range.GetText((MAX_BYTES + 1) as i32).ok()?;
-        if value.is_empty() || value.len() > MAX_BYTES {
-            return None;
-        }
-        let text = String::from_utf16(&value).ok()?;
-        (!text.contains('\0')).then_some(text)
+        selected_range(&value)
     }
 }
 
@@ -325,6 +349,13 @@ fn decode(format: u32, raw: &[u8]) -> Option<(&'static str, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_empty_or_invalid_range_declines_instead_of_copying_a_whole_line() {
+        assert!(selected_range(&[]).is_none());
+        assert!(selected_range(&[0xd800]).is_none());
+        assert!(matches!(selected_range(&[65]), Some(Selection::Text(text)) if text == "A"));
+    }
 
     #[test]
     fn ruang_explorer_selection_returns_names_only_and_rejects_malformed_lists() {

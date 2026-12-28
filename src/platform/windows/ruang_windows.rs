@@ -195,6 +195,7 @@ pub(crate) enum FocusWindow {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AppProfile {
     Standard,
+    CopySafe,
     Explorer,
     Terminal,
 }
@@ -210,6 +211,8 @@ impl AppProfile {
             Self::Terminal
         } else if application == "Explorer" && class == "CabinetWClass" {
             Self::Explorer
+        } else if matches!(application, "Notepad" | "Paint") {
+            Self::CopySafe
         } else {
             Self::Standard
         }
@@ -220,7 +223,7 @@ impl AppProfile {
     }
 
     pub(crate) fn allow_ctrl_c(self) -> bool {
-        self != Self::Terminal
+        matches!(self, Self::CopySafe | Self::Explorer)
     }
 }
 
@@ -753,6 +756,14 @@ mod tests {
                 h: 1200,
             },
         }
+    }
+
+    #[test]
+    fn ruang_copy_never_sends_ctrl_c_to_unknown_or_integrated_terminal_hosts() {
+        for app in ["VS Code", "Cursor", "Visual Studio", "App", "Terminal"] {
+            assert!(!AppProfile::detect(app, "").allow_ctrl_c());
+        }
+        assert!(AppProfile::detect("Explorer", "CabinetWClass").allow_ctrl_c());
     }
 
     #[test]

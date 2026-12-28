@@ -179,6 +179,10 @@ fn still_owned(written: u32, current: u32, ours: bool) -> bool {
     ours && written != 0 && written == current
 }
 
+fn restoration<T>(previous: T, pasted: bool, restore: bool) -> Option<T> {
+    (!pasted || restore).then_some(previous)
+}
+
 pub(super) fn set_ruang_text_private_sync(
     text: &str,
     restore: bool,
@@ -199,16 +203,14 @@ pub(super) fn set_ruang_text_private_sync(
     parts.push(Part::new(CF_UNICODETEXT, &bytes)?);
     let _lock = ruang_lock(current)?;
     let open = owner.open(current)?;
-    let previous = if restore {
-        open.snapshot()?
-    } else {
-        Vec::new()
-    };
+    // Opting out of restoration applies only once the shortcut is committed.
+    // Preflight rollback before EmptyClipboard even when restore is false.
+    let previous = open.snapshot()?;
     if !current() {
         return None;
     }
     if !open.replace(parts) {
-        if restore && !open.replace(previous) {
+        if !open.replace(previous) {
             hbb_common::log::trace!("Ruang clipboard rollback failed");
         }
         return None;
@@ -217,22 +219,30 @@ pub(super) fn set_ruang_text_private_sync(
     let sequence = unsafe { GetClipboardSequenceNumber() };
     let ours = || unsafe { GetClipboardOwner() == owner.0 };
     let pasted = sequence != 0 && ours() && current() && paste(sequence);
-    if pasted && restore {
+    if pasted {
         thread::sleep(Duration::from_millis(180));
     }
     // Revocation stops input immediately. Cleanup can only restore our own
     // clipboard, with the sequence checked while other writers are excluded.
-    let restored = (restore || !pasted)
-        && owner.open(&super::on_desktop).is_some_and(|open| {
+    let restored = restoration(previous, pasted, restore).is_some_and(|previous| {
+        owner.open(&super::on_desktop).is_some_and(|open| {
             still_owned(sequence, unsafe { GetClipboardSequenceNumber() }, ours())
                 && open.replace(previous)
-        });
+        })
+    });
     pasted.then_some(restored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_failed_target_verification_rolls_back_even_with_restore_disabled() {
+        assert_eq!(restoration("original", false, false), Some("original"));
+        assert_eq!(restoration("original", true, false), None);
+        assert_eq!(restoration("original", true, true), Some("original"));
+    }
 
     #[test]
     fn ruang_private_text_never_restores_over_a_newer_clipboard() {
