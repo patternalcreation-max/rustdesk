@@ -37,6 +37,15 @@ static PRESET: AtomicI32 = AtomicI32::new(UNSET);
 
 const CAP_COMPOSE_TEXTPASTE: u32 = 1 << 0;
 
+#[cfg(feature = "flutter")]
+fn stage_supported() -> bool {
+    use crate::virtual_display_manager as manager;
+    manager::get_cur_device_string() == manager::RUSTDESK_IDD_DEVICE_STRING
+        && manager::is_virtual_display_supported()
+        && crate::platform::is_installed()
+        && crate::platform::windows::is_self_service_running()
+}
+
 pub(crate) fn preset() -> i32 {
     PRESET.load(Ordering::Relaxed)
 }
@@ -69,6 +78,11 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
         map.insert("ruang_caps_v2".into(), Value::from(capabilities));
         #[cfg(feature = "flutter")]
         map.insert("ruang_snip_png_v1".into(), Value::Bool(true));
+        #[cfg(feature = "flutter")]
+        if map.get("idd_impl").and_then(Value::as_str) == Some("rustdesk_idd") && stage_supported()
+        {
+            map.insert("ruang_stage_resize_v1".into(), Value::Bool(true));
+        }
     }
     *additions = Value::Object(map).to_string();
 }
@@ -272,6 +286,7 @@ mod tests {
         attach_layout(&mut data, 2);
         let info: Value = serde_json::from_str(&data).unwrap();
         assert_eq!(info["ruang_caps_v1"], 971);
+        assert!(info.get("ruang_stage_resize_v1").is_none());
         if let (Some(sha), Some(build)) =
             (option_env!("RUANG_GIT_SHA"), option_env!("RUANG_BUILD_NUM"))
         {

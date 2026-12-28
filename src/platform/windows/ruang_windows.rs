@@ -6,7 +6,11 @@ use super::{
     Identity, IsIconic, Monitor, MonitorFromWindow, Placement, Rect, Session, SetForegroundWindow,
     Window,
 };
-use crate::platform::windows::{get_process_executable_path, is_elevated};
+use crate::{
+    platform::windows::{get_process_executable_path, is_elevated},
+    virtual_display_manager::rustdesk_idd,
+};
+use base::message_proto::DisplayInfo;
 use serde_json::{json, Value};
 use std::{
     cmp::Reverse,
@@ -25,6 +29,27 @@ use windows::Win32::{
 
 const MAX_CARDS: usize = 48;
 const TOKEN_TTL: Duration = Duration::from_secs(60);
+
+fn stage_matches(
+    display: &DisplayInfo,
+    from: (i32, i32),
+    name: &str,
+    origin: (i32, i32),
+    size: (usize, usize),
+    active_peer: bool,
+) -> bool {
+    active_peer
+        && display.online
+        && !name.is_empty()
+        && display.name == name
+        && display.x >= 0
+        && display.y >= 0
+        && origin == (display.x, display.y)
+        && from.0 > 0
+        && from.1 > 0
+        && (display.width, display.height) == from
+        && size == (from.0 as usize, from.1 as usize)
+}
 
 fn application(pid: u32) -> &'static str {
     let path = get_process_executable_path(pid).ok();
@@ -444,6 +469,41 @@ impl Shelf {
                 .is_some_and(|pair| pair.owner != self.owner || pair.viewport.is_none())
     }
 
+    pub(crate) fn stage_resize(
+        &self,
+        index: usize,
+        display: &DisplayInfo,
+        from: (i32, i32),
+        target: (u32, u32),
+        current: &impl Fn() -> bool,
+    ) -> Option<Value> {
+        if !super::super::stage_supported() || !current() {
+            return None;
+        }
+        let guard = DESKTOP.try_lock().ok()?;
+        guard.as_ref().filter(|w| self.can_adapt(w))?;
+        // try_get_displays may provision a headless display. Only enumerate here.
+        let displays = scrap::Display::all().ok()?;
+        let live = displays.get(index)?;
+        let name = live.name();
+        if !live.is_online()
+            || !stage_matches(
+                display,
+                from,
+                &name,
+                live.origin(),
+                (live.width(), live.height()),
+                rustdesk_idd::is_active_peer_display(&name),
+            )
+            || !current()
+        {
+            return None;
+        }
+        (rustdesk_idd::change_resolution_if_is_virtual_display(&name, target.0, target.1)
+            == Some(true))
+        .then(|| json!({}))
+    }
+
     pub(crate) fn foreground(&mut self) -> Option<Value> {
         physical(|| {
             let guard = DESKTOP.try_lock().map_err(|_| String::new())?;
@@ -756,6 +816,49 @@ mod tests {
                 h: 1200,
             },
         }
+    }
+
+    #[test]
+    fn ruang_stage_requires_matching_online_virtual_geometry_and_layout_permission() {
+        let display = DisplayInfo {
+            name: "virtual".into(),
+            online: true,
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            ..Default::default()
+        };
+        let size = (1920, 1080);
+        let origin = (1920, 0);
+        let matches = |display, name, origin, live, peer| {
+            stage_matches(display, size, name, origin, live, peer)
+        };
+        let live = (1920, 1080);
+        assert!(matches(&display, "virtual", origin, live, true));
+        assert!(!matches(&display, "physical", origin, live, true));
+        assert!(!matches(&display, "virtual", origin, live, false));
+        assert!(!matches(&display, "virtual", origin, (1080, 1920), true));
+        assert!(!matches(&display, "virtual", (0, 0), live, true));
+        assert!(!stage_matches(
+            &display,
+            (1080, 1920),
+            "virtual",
+            origin,
+            live,
+            true
+        ));
+        let offline = DisplayInfo {
+            online: false,
+            ..display.clone()
+        };
+        assert!(!matches(&offline, "virtual", origin, live, true));
+        let negative = DisplayInfo {
+            x: -1920,
+            ..display
+        };
+        assert!(!matches(&negative, "virtual", (-1920, 0), live, true));
+        assert!(!Shelf::new().can_adapt(&Workspace::default()));
     }
 
     #[test]

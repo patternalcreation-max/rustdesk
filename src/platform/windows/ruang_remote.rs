@@ -87,6 +87,17 @@ enum Request {
     Foreground {
         id: u64,
     },
+    #[serde(rename = "stage_resize")]
+    StageResize {
+        id: u64,
+        display: usize,
+        #[serde(rename = "fromW")]
+        from_w: i32,
+        #[serde(rename = "fromH")]
+        from_h: i32,
+        w: u32,
+        h: u32,
+    },
     Adapt {
         id: u64,
         token: String,
@@ -201,6 +212,13 @@ impl Request {
                 field: Some(token), ..
             }
             | Self::Activate { token, .. } => valid(token),
+            Self::StageResize {
+                from_w,
+                from_h,
+                w,
+                h,
+                ..
+            } => *from_w > 0 && *from_h > 0 && (480..=3840).contains(w) && (480..=3840).contains(h),
             Self::Adapt {
                 token,
                 width,
@@ -304,6 +322,7 @@ impl Request {
             Self::Windows { id } => ("windows", *id),
             Self::Activate { id, .. } => ("activate", *id),
             Self::Foreground { id } => ("foreground", *id),
+            Self::StageResize { id, .. } => ("stage_resize", *id),
             Self::Adapt { id, .. } => ("adapt", *id),
             Self::Insert { id, .. } => ("insert", *id),
             Self::ComposeChunk { id, .. } => ("compose_chunk", *id),
@@ -362,7 +381,9 @@ impl Marker {
         active: usize,
         lookup: impl FnOnce(usize) -> Option<DisplayInfo>,
     ) {
-        if let Request::SnipCapture { display, .. } = self.job.request {
+        if let Request::SnipCapture { display, .. } | Request::StageResize { display, .. } =
+            self.job.request
+        {
             if display == active {
                 self.job.display = lookup(active);
             }
@@ -402,7 +423,7 @@ impl Gate {
     }
 
     fn epoch(&self, request: &Request) -> u64 {
-        if request.reads_clipboard() {
+        if request.reads_clipboard() || matches!(request, Request::StageResize { .. }) {
             self.capture_epoch.load(Ordering::Acquire)
         } else {
             self.clipboard_epoch.load(Ordering::Acquire)
@@ -419,6 +440,10 @@ impl Gate {
         }
         let clipboard = || self.clipboard_allowed(job);
         match job.request {
+            Request::StageResize { .. } => {
+                self.epoch(&job.request) == job.clipboard_epoch
+                    && job.start.elapsed() < DESKTOP_TIMEOUT
+            }
             Request::Focus { id, .. } => {
                 self.focus.load(Ordering::Acquire) == id && job.start.elapsed() < FOCUS_TIMEOUT
             }
@@ -539,6 +564,22 @@ impl Worker {
                             shelf.lock().unwrap().activate(token, &current)
                         }
                         Request::Foreground { .. } => shelf.lock().unwrap().foreground(),
+                        Request::StageResize {
+                            display,
+                            from_w,
+                            from_h,
+                            w,
+                            h,
+                            ..
+                        } => job.display.as_ref().and_then(|info| {
+                            shelf.lock().unwrap().stage_resize(
+                                *display,
+                                info,
+                                (*from_w, *from_h),
+                                (*w, *h),
+                                &current,
+                            )
+                        }),
                         Request::Adapt {
                             token,
                             width,
@@ -937,6 +978,36 @@ mod tests {
             json!({"op":"focus","id":100,"ok":false,"state":"unknown"})
         );
         assert!(rx_b.try_recv().is_err());
+    }
+
+    #[test]
+    fn ruang_stage_resize_is_bounded_and_tied_to_one_monitor_subscription() {
+        let request = json!({"op":"stage_resize", "id":1, "display":1,
+            "fromW":1920,"fromH":1080,"w":1816,"h":1252});
+        let raw = request.to_string();
+        assert!(Request::parse(&raw, 0).is_some());
+        for (key, value) in [
+            ("display", -1),
+            ("fromW", 0),
+            ("fromH", -1),
+            ("w", 479),
+            ("h", 3841),
+            ("force", 1),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = json!(value);
+            assert!(Request::parse(&bad.to_string(), 0).is_none());
+        }
+        let mut host = Host::default();
+        let mut marker = host.request(&raw, false, |_, _| false).unwrap();
+        marker.bind_display(0, |_| panic!("cannot bind a different display"));
+        assert!(marker.job.display.is_none());
+        marker.bind_display(1, |_| Some(DisplayInfo::default()));
+        assert!(marker.job.display.is_some());
+        let gate = host.worker.as_ref().unwrap().gate.clone();
+        assert!(gate.valid(&marker.job));
+        host.invalidate_captures();
+        assert!(!gate.valid(&marker.job));
     }
 
     #[test]

@@ -198,6 +198,28 @@ pub mod rustdesk_idd {
         windows::get_device_names(Some(super::RUSTDESK_IDD_DEVICE_STRING))
     }
 
+    // Stage must never target the headless fallback or a physical device
+    // that reused a peer's display name after hotplug.
+    #[cfg(feature = "flutter")]
+    pub(crate) fn is_active_peer_display(name: &str) -> bool {
+        if name.is_empty()
+            || !get_device_names()
+                .iter()
+                .any(|n| windows::is_device_name(n, name))
+        {
+            return false;
+        }
+        let manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+        !manager
+            .headless_index_name
+            .as_ref()
+            .is_some_and(|(_, n)| windows::is_device_name(n, name))
+            && manager
+                .peer_index_name
+                .values()
+                .any(|n| windows::is_device_name(n, name))
+    }
+
     pub fn plug_in_headless() -> ResultType<()> {
         let mut manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
         manager.prepare_driver()?;
