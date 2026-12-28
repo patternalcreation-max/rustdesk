@@ -5128,7 +5128,7 @@ impl Connection<'_> {
                     #[cfg(windows)]
                     if let Some(_ok) =
                         virtual_display_manager::rustdesk_idd::change_resolution_if_is_virtual_display(
-                            &name,
+                            virtual_display_manager::rustdesk_idd::ResizeTarget::Display(&name),
                             r.width as _,
                             r.height as _,
                         )

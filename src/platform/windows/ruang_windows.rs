@@ -36,9 +36,9 @@ fn stage_matches(
     name: &str,
     origin: (i32, i32),
     size: (usize, usize),
-    active_peer: bool,
+    online: bool,
 ) -> bool {
-    active_peer
+    online
         && display.online
         && !name.is_empty()
         && display.name == name
@@ -486,20 +486,19 @@ impl Shelf {
         let displays = scrap::Display::all().ok()?;
         let live = displays.get(index)?;
         let name = live.name();
-        if !live.is_online()
-            || !stage_matches(
-                display,
-                from,
-                &name,
-                live.origin(),
-                (live.width(), live.height()),
-                rustdesk_idd::is_active_peer_display(&name),
-            )
-            || !current()
+        if !stage_matches(
+            display,
+            from,
+            &name,
+            live.origin(),
+            (live.width(), live.height()),
+            live.is_online(),
+        ) || !current()
         {
             return None;
         }
-        (rustdesk_idd::change_resolution_if_is_virtual_display(&name, target.0, target.1)
+        let peer = rustdesk_idd::ResizeTarget::Peer(&name, current);
+        (rustdesk_idd::change_resolution_if_is_virtual_display(peer, target.0, target.1)
             == Some(true))
         .then(|| json!({}))
     }
@@ -831,8 +830,8 @@ mod tests {
         };
         let size = (1920, 1080);
         let origin = (1920, 0);
-        let matches = |display, name, origin, live, peer| {
-            stage_matches(display, size, name, origin, live, peer)
+        let matches = |display, name, origin, live, online| {
+            stage_matches(display, size, name, origin, live, online)
         };
         let live = (1920, 1080);
         assert!(matches(&display, "virtual", origin, live, true));
@@ -855,7 +854,7 @@ mod tests {
         assert!(!matches(&offline, "virtual", origin, live, true));
         let negative = DisplayInfo {
             x: -1920,
-            ..display
+            ..display.clone()
         };
         assert!(!matches(&negative, "virtual", (-1920, 0), live, true));
         assert!(!Shelf::new().can_adapt(&Workspace::default()));

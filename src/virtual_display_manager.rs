@@ -198,26 +198,42 @@ pub mod rustdesk_idd {
         windows::get_device_names(Some(super::RUSTDESK_IDD_DEVICE_STRING))
     }
 
-    // Stage must never target the headless fallback or a physical device
-    // that reused a peer's display name after hotplug.
-    #[cfg(feature = "flutter")]
-    pub(crate) fn is_active_peer_display(name: &str) -> bool {
-        if name.is_empty()
-            || !get_device_names()
-                .iter()
-                .any(|n| windows::is_device_name(n, name))
-        {
-            return false;
-        }
-        let manager = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
-        !manager
-            .headless_index_name
-            .as_ref()
-            .is_some_and(|(_, n)| windows::is_device_name(n, name))
-            && manager
+    impl VirtualDisplayManager {
+        fn active_peer_index(&self, name: &str, live: &[String]) -> Option<u32> {
+            if name.is_empty()
+                || !live.iter().any(|n| windows::is_device_name(n, name))
+                || self
+                    .headless_index_name
+                    .as_ref()
+                    .is_some_and(|(_, n)| windows::is_device_name(n, name))
+            {
+                return None;
+            }
+            let mut peers = self
                 .peer_index_name
-                .values()
-                .any(|n| windows::is_device_name(n, name))
+                .iter()
+                .filter(|(_, n)| windows::is_device_name(n, name));
+            let (&index, _) = peers.next()?;
+            (index >= VIRTUAL_DISPLAY_START_FOR_PEER && peers.next().is_none()).then_some(index)
+        }
+    }
+
+    #[test]
+    fn ruang_stage_rejects_reused_peer_names_and_headless_indices() {
+        let mut manager = VirtualDisplayManager::default();
+        let names = vec!["peer\0".to_owned()];
+        manager.peer_index_name.insert(1, names[0].clone());
+        assert_eq!(manager.active_peer_index("peer", &names), Some(1));
+        assert_eq!(manager.active_peer_index("peer", &[]), None);
+        assert_eq!(manager.active_peer_index("physical", &names), None);
+        manager.headless_index_name = Some((0, names[0].clone()));
+        assert_eq!(manager.active_peer_index("peer", &names), None);
+        manager.headless_index_name = None;
+        manager.peer_index_name.insert(2, names[0].clone());
+        assert_eq!(manager.active_peer_index("peer", &names), None);
+        manager.peer_index_name.clear();
+        manager.peer_index_name.insert(0, names[0].clone());
+        assert_eq!(manager.active_peer_index("peer", &names), None);
     }
 
     pub fn plug_in_headless() -> ResultType<()> {
@@ -387,7 +403,26 @@ pub mod rustdesk_idd {
         }
     }
 
-    pub fn change_resolution_if_is_virtual_display(name: &str, w: u32, h: u32) -> Option<bool> {
+    pub enum ResizeTarget<'a> {
+        Display(&'a str),
+        Peer(&'a str, &'a dyn Fn() -> bool),
+    }
+
+    pub fn change_resolution_if_is_virtual_display(
+        target: ResizeTarget<'_>,
+        w: u32,
+        h: u32,
+    ) -> Option<bool> {
+        let name = match target {
+            ResizeTarget::Display(name) => name,
+            ResizeTarget::Peer(name, current) => {
+                // Keep identity verification and the mode update under one lock so a
+                // recycled display name cannot redirect a Stage request to headless.
+                let manager = VIRTUAL_DISPLAY_MANAGER.try_lock().ok()?;
+                let index = manager.active_peer_index(name, &get_device_names())?;
+                return current().then(|| change_resolution(index, w, h));
+            }
+        };
         let lock = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
         if let Some((index, device_name)) = &lock.headless_index_name {
             if windows::is_device_name(device_name, name) {
