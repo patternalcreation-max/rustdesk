@@ -67,6 +67,8 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
             0
         };
         map.insert("ruang_caps_v2".into(), Value::from(capabilities));
+        #[cfg(feature = "flutter")]
+        map.insert("ruang_snip_png_v1".into(), Value::Bool(true));
     }
     *additions = Value::Object(map).to_string();
 }
@@ -276,6 +278,8 @@ mod tests {
             assert_eq!(info["ruang_host_sha"], sha);
             assert_eq!(info["ruang_host_build"], build.parse::<u32>().unwrap());
             assert_eq!(info["ruang_caps_v2"], u32::from(cfg!(feature = "flutter")));
+            #[cfg(feature = "flutter")]
+            assert_eq!(info["ruang_snip_png_v1"], true);
         }
         assert_eq!(info["idd_impl"], "legacy");
         let mut w = Workspace::default();

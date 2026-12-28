@@ -1,5 +1,6 @@
 //! A single fresh selection, private to the requesting session.
 use super::{
+    super::layout::windows::AppProfile,
     crop,
     focus::{send_control_letter, Focus},
     Shelf,
@@ -27,6 +28,9 @@ use winapi::um::{
         CF_HDROP, CF_UNICODETEXT, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN,
         VK_SHIFT,
     },
+};
+use windows::Win32::UI::Accessibility::{
+    IUIAutomationElement, IUIAutomationTextPattern, UIA_TextPatternId,
 };
 
 const CHUNK: usize = 12_000;
@@ -66,30 +70,41 @@ impl Transfer {
         current: &impl Fn() -> bool,
     ) -> Option<Value> {
         self.0 = None;
-        let (hwnd, pid) = focus.copy_source(shelf)?;
+        let source = focus.copy_source(shelf)?;
+        let (hwnd, pid, profile, ref element) = source;
         let active = || {
             current() && !portable::running() && unsafe { GetForegroundWindow() as isize == hwnd }
         };
-        if !active()
-            || unsafe {
-                [
-                    VK_CONTROL,
-                    VK_MENU,
-                    VK_SHIFT,
-                    VK_LWIN,
-                    VK_RWIN,
-                    VK_LBUTTON,
-                    VK_RBUTTON,
-                    i32::from(b'C'),
-                ]
-                .iter()
-                .any(|key| GetAsyncKeyState(*key) < 0)
-            }
-        {
+        let ready = || {
+            active()
+                && unsafe {
+                    [
+                        VK_CONTROL,
+                        VK_MENU,
+                        VK_SHIFT,
+                        VK_LWIN,
+                        VK_RWIN,
+                        VK_LBUTTON,
+                        VK_RBUTTON,
+                        i32::from(b'C'),
+                    ]
+                    .iter()
+                    .all(|key| GetAsyncKeyState(*key) >= 0)
+                }
+        };
+        if !ready() {
             return None;
         }
+        let selected = selected_text(element);
+        if !active() || !focus.same_source(shelf, &source)? || !active() {
+            return None;
+        }
+        if let Some(text) = selected {
+            return self.store(epoch, "text", text.into_bytes());
+        }
+        // Ctrl+C interrupts a process when no terminal selection exists.
         let before = unsafe { GetClipboardSequenceNumber() };
-        if before == 0 || !send_control_letter(b'C') {
+        if !profile.allow_ctrl_c() || before == 0 || !ready() || !send_control_letter(b'C') {
             return None;
         }
         let expiry = Instant::now() + Duration::from_millis(1200);
@@ -109,14 +124,14 @@ impl Transfer {
             if !fresh() {
                 return None;
             }
-            let format = open.format()?;
+            let format = open.format(profile)?;
             let raw = open.bytes(format)?;
             if !fresh() {
                 return None;
             }
             drop(open);
             let (kind, bytes) = decode(format, &raw)?;
-            if !active() || focus.copy_source(shelf)? != (hwnd, pid) || !active() {
+            if !active() || !focus.same_source(shelf, &source)? || !active() {
                 return None;
             }
             return self.store(epoch, kind, bytes);
@@ -124,7 +139,7 @@ impl Transfer {
         None
     }
 
-    fn store(&mut self, epoch: u64, kind: &str, bytes: Vec<u8>) -> Option<Value> {
+    pub(super) fn store(&mut self, epoch: u64, kind: &str, bytes: Vec<u8>) -> Option<Value> {
         if !(1..=MAX_BYTES).contains(&bytes.len()) {
             return None;
         }
@@ -160,6 +175,27 @@ impl Transfer {
     }
 }
 
+// Only this explicit copy request may read UIA text. Never ask for the
+// entire document, value pattern or neighboring controls.
+fn selected_text(element: &IUIAutomationElement) -> Option<String> {
+    unsafe {
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        if ranges.Length().ok()? != 1 || element.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+        let range = ranges.GetElement(0).ok()?;
+        let value = range.GetText((MAX_BYTES + 1) as i32).ok()?;
+        if value.is_empty() || value.len() > MAX_BYTES {
+            return None;
+        }
+        let text = String::from_utf16(&value).ok()?;
+        (!text.contains('\0')).then_some(text)
+    }
+}
+
 // A new sequence alone could also be a background password manager or clipboard sync.
 fn fresh_owner(before: u32, sequence: u32, pid: u32) -> bool {
     let mut owner = 0;
@@ -187,10 +223,10 @@ impl Open {
         (unsafe { OpenClipboard(ptr::null_mut()) } != 0).then(|| Self)
     }
 
-    fn format(&self) -> Option<u32> {
+    fn format(&self, profile: AppProfile) -> Option<u32> {
         unsafe {
             if IsClipboardFormatAvailable(CF_HDROP) != 0 {
-                return None;
+                return (profile == AppProfile::Explorer).then_some(CF_HDROP);
             }
             let png = RegisterClipboardFormatW([80u16, 78, 71, 0].as_ptr());
             [CF_UNICODETEXT, png, CF_DIBV5, CF_DIB]
@@ -227,6 +263,34 @@ impl Open {
 
 fn decode(format: u32, raw: &[u8]) -> Option<(&'static str, Vec<u8>)> {
     let pixels = match format {
+        CF_HDROP => {
+            // DROPFILES carries a double-NUL terminated list of paths. Never
+            // open a file, follow a network path or disclose its parent.
+            let offset = u32::from_le_bytes(raw.get(..4)?.try_into().ok()?) as usize;
+            if offset < 20 || offset % 2 != 0 || raw.get(16..20)? == [0; 4] {
+                return None;
+            }
+            let units: Vec<_> = raw
+                .get(offset..)?
+                .chunks_exact(2)
+                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .collect();
+            let end = units.windows(2).position(|w| w == [0, 0])?;
+            let mut names = Vec::new();
+            for item in units[..end].split(|u| *u == 0) {
+                let path = String::from_utf16(item).ok()?;
+                let name = path.rsplit(['\\', '/']).next()?;
+                if names.len() >= 256
+                    || matches!(name, "" | "." | "..")
+                    || name.contains(':')
+                    || name.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                names.push(name.to_owned());
+            }
+            return Some(("text", names.join("\r\n").into_bytes()));
+        }
         CF_UNICODETEXT => {
             let units: Vec<_> = raw
                 .chunks_exact(2)
@@ -261,6 +325,27 @@ fn decode(format: u32, raw: &[u8]) -> Option<(&'static str, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_explorer_selection_returns_names_only_and_rejects_malformed_lists() {
+        let mut raw = vec![0; 20];
+        raw[0] = 20;
+        raw[16] = 1;
+        raw.extend(
+            "C:\\private\\draft.txt\0D:\\other\\photo.png\0\0padding"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        assert_eq!(
+            decode(CF_HDROP, &raw),
+            Some(("text", b"draft.txt\r\nphoto.png".to_vec()))
+        );
+        raw[0] = 12;
+        assert!(decode(CF_HDROP, &raw).is_none());
+        raw[0] = 20;
+        raw[16] = 0;
+        assert!(decode(CF_HDROP, &raw).is_none());
+    }
 
     #[test]
     fn ruang_copy_text_and_bitmap_only_include_the_selected_payload() {

@@ -326,14 +326,17 @@ mod ruang_tests {
 
     #[test]
     fn ruang_image_lock_waits_for_the_poller_but_respects_revocation() {
-        let lock = ARBOARD_MTX.lock().unwrap();
+        for _ in 0..10 {
+            let lock = ARBOARD_MTX.lock().unwrap();
+            assert!(ruang_lock(&|| false).is_none());
+            std::thread::scope(|s| {
+                let waiting = s.spawn(|| ruang_lock(&|| true).is_some());
+                std::thread::sleep(Duration::from_millis(30));
+                drop(lock);
+                assert!(waiting.join().unwrap());
+            });
+        }
         assert!(ruang_lock(&|| false).is_none());
-        std::thread::scope(|s| {
-            let waiting = s.spawn(|| ruang_lock(&|| true).is_some());
-            std::thread::sleep(Duration::from_millis(30));
-            drop(lock);
-            assert!(waiting.join().unwrap());
-        });
     }
 }
 

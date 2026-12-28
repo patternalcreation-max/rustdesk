@@ -11,12 +11,13 @@ mod selection;
 #[path = "ruang_text.rs"]
 mod text;
 
-use super::layout::windows::Shelf;
+use super::layout::{snip::Crop, windows::Shelf};
 use crate::{
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
     platform::windows::{desktop_changed, is_foreground_window_elevated},
     portable_service::client as portable,
 };
+use base::message_proto::DisplayInfo;
 use serde_derive::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -119,6 +120,19 @@ enum Request {
     },
     Copy {
         id: u64,
+    },
+    #[serde(rename = "selection_capture")]
+    SelectionCapture {
+        id: u64,
+    },
+    #[serde(rename = "snip_capture")]
+    SnipCapture {
+        id: u64,
+        display: usize,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
     },
     ReadCopy {
         id: u64,
@@ -225,7 +239,14 @@ impl Request {
                         _ => false,
                     }
             }
-            Self::Copy { .. } => true,
+            Self::Copy { .. } | Self::SelectionCapture { .. } => true,
+            Self::SnipCapture { x, y, w, h, .. } => Crop {
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+            }
+            .bounded(),
             Self::ReadCopy { ticket, index, .. } => valid(ticket) && *index < selection::MAX_CHUNKS,
             Self::Image {
                 upload,
@@ -278,6 +299,8 @@ impl Request {
             Self::ComposeChunk { id, .. } => ("compose_chunk", *id),
             Self::ComposeDeliver { id, .. } => ("compose_deliver", *id),
             Self::Copy { id } => ("copy", *id),
+            Self::SelectionCapture { id } => ("selection_capture", *id),
+            Self::SnipCapture { id, .. } => ("snip_capture", *id),
             Self::ReadCopy { id, .. } => ("readcopy", *id),
             Self::Image { id, .. } => ("image", *id),
             Self::ImagePaste { id, .. } => ("imagepaste", *id),
@@ -312,6 +335,7 @@ impl Click {
 
 struct Job {
     request: Request,
+    display: Option<DisplayInfo>,
     start: Instant,
     clipboard_epoch: u64,
     click: Option<(i32, i32)>,
@@ -323,10 +347,25 @@ pub(crate) struct Marker {
 }
 
 impl Marker {
+    pub(crate) fn bind_display(
+        &mut self,
+        active: usize,
+        lookup: impl FnOnce(usize) -> Option<DisplayInfo>,
+    ) {
+        if let Request::SnipCapture { display, .. } = self.job.request {
+            if display == active {
+                self.job.display = lookup(active);
+            }
+        }
+    }
+
     pub(crate) fn reads_clipboard(&self) -> bool {
         matches!(
             self.job.request,
-            Request::Copy { .. } | Request::ReadCopy { .. }
+            Request::Copy { .. }
+                | Request::ReadCopy { .. }
+                | Request::SelectionCapture { .. }
+                | Request::SnipCapture { .. }
         )
     }
 
@@ -368,7 +407,9 @@ impl Gate {
             Request::Focus { id, .. } => {
                 self.focus.load(Ordering::Acquire) == id && job.start.elapsed() < FOCUS_TIMEOUT
             }
-            Request::Copy { id } => {
+            Request::Copy { id }
+            | Request::SelectionCapture { id }
+            | Request::SnipCapture { id, .. } => {
                 clipboard()
                     && self.focus.load(Ordering::Acquire) == id
                     && job.start.elapsed() < Duration::from_secs(5)
@@ -509,8 +550,20 @@ impl Worker {
                                 )
                             })
                         }
-                        Request::Copy { .. } => {
+                        Request::Copy { .. } | Request::SelectionCapture { .. } => {
                             copy.start(job.clipboard_epoch, &mut focus, &shelf, &current)
+                        }
+                        Request::SnipCapture { x, y, w, h, .. } => {
+                            let crop = Crop {
+                                x: *x,
+                                y: *y,
+                                w: *w,
+                                h: *h,
+                            };
+                            job.display
+                                .as_ref()
+                                .and_then(|display| crop.capture(display, &current))
+                                .and_then(|png| copy.store(job.clipboard_epoch, "png", png))
                         }
                         Request::ReadCopy { ticket, index, .. } => {
                             copy.read(job.clipboard_epoch, ticket, *index)
@@ -624,6 +677,8 @@ impl Host {
                     | Request::Image { .. }
                     | Request::ImagePaste { .. }
                     | Request::Copy { .. }
+                    | Request::SelectionCapture { .. }
+                    | Request::SnipCapture { .. }
                     | Request::ReadCopy { .. }
             ) {
                 return None;
@@ -640,6 +695,8 @@ impl Host {
                 | Request::ComposeDeliver { .. }
                 | Request::ImagePaste { .. }
                 | Request::Copy { .. }
+                | Request::SelectionCapture { .. }
+                | Request::SnipCapture { .. }
         ) {
             self.last
         } else {
@@ -661,6 +718,7 @@ impl Host {
             sender: sender.clone(),
             job: Job {
                 request,
+                display: None,
                 start: Instant::now(),
                 clipboard_epoch: worker.gate.clipboard_epoch.load(Ordering::Acquire),
                 click: None,
@@ -697,7 +755,12 @@ impl Host {
         struct Header<'a> {
             op: &'a str,
         }
-        serde_json::from_str::<Header>(payload).is_ok_and(|h| !matches!(h.op, "copy" | "readcopy"))
+        serde_json::from_str::<Header>(payload).is_ok_and(|h| {
+            !matches!(
+                h.op,
+                "copy" | "readcopy" | "selection_capture" | "snip_capture"
+            )
+        })
     }
 
     pub(crate) fn revoke(&mut self) {
@@ -829,6 +892,23 @@ mod tests {
             json!({"op":"focus","id":100,"ok":false,"state":"unknown"})
         );
         assert!(rx_b.try_recv().is_err());
+    }
+
+    #[test]
+    fn ruang_snip_and_selection_use_only_current_authorized_display_and_clipboard() {
+        let snip = r#"{"op":"snip_capture","id":1,"display":1,"x":-25,"y":20,"w":25,"h":20}"#;
+        let selection = r#"{"op":"selection_capture","id":2}"#;
+        let mut host = Host::default();
+        for raw in [snip, selection] {
+            assert!(Host::default().request(raw, false, |_, _| false).is_none());
+            let mut marker = host.request(raw, true, |_, _| false).unwrap();
+            assert!(marker.reads_clipboard());
+            marker.bind_display(0, |_| panic!("foreign display queried"));
+            assert!(marker.job.display.is_none());
+            assert!(!host.accepts_reply(marker.job.start, raw, false));
+            host.revoke_clipboard();
+            assert!(!host.worker.as_ref().unwrap().gate.valid(&marker.job));
+        }
     }
 
     #[test]

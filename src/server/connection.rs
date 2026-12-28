@@ -2649,7 +2649,7 @@ impl Connection<'_> {
             return;
         };
         let clipboard = self.clipboard_enabled();
-        if let Some(marker) = self.ruang.request(raw, clipboard, move |issued, data| {
+        if let Some(mut marker) = self.ruang.request(raw, clipboard, move |issued, data| {
             let mut misc = Misc::new();
             misc.set_ruang_event(data);
             let mut msg = Message::new();
@@ -2659,6 +2659,7 @@ impl Connection<'_> {
             if marker.reads_clipboard() && !self.can_send_clipboard() {
                 return;
             }
+            marker.bind_display(self.display_idx, super::display_service::get_display_info);
             // A non-iOS controller can opt into Ruang after login too.
             if self.ruang_passive_clipboard_sync {
                 self.ruang_passive_clipboard_sync = false;
@@ -4949,6 +4950,8 @@ impl Connection<'_> {
             lock.subscribe(&old_service_name, self.inner.clone(), false);
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
+        #[cfg(all(windows, feature = "flutter"))]
+        self.ruang.cancel_focus();
         self.display_idx = display_idx;
         true
     }

@@ -6,6 +6,9 @@ use std::{mem, process};
 #[cfg(feature = "flutter")]
 #[path = "ruang_windows.rs"]
 pub(crate) mod windows;
+#[cfg(feature = "flutter")]
+#[path = "ruang_snip.rs"]
+pub(crate) mod snip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {

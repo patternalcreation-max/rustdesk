@@ -56,10 +56,13 @@ impl Drop for Focus {
 }
 
 impl Focus {
-    pub(super) fn copy_source(&mut self, shelf: &Mutex<Shelf>) -> Option<(isize, u32)> {
+    pub(super) fn copy_source(
+        &mut self,
+        shelf: &Mutex<Shelf>,
+    ) -> Option<(isize, u32, AppProfile, IUIAutomationElement)> {
         let api = self.automation()?;
         let mut pid = 0;
-        let hwnd = unsafe {
+        let (hwnd, element) = unsafe {
             let hwnd = GetForegroundWindow();
             if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == std::process::id() {
                 return None;
@@ -67,18 +70,33 @@ impl Focus {
             let element = api.GetFocusedElement().ok()?;
             if element.CurrentProcessId().ok()? as u32 != pid
                 || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || !element.CurrentIsEnabled().ok()?.as_bool()
+                || element.CurrentIsOffscreen().ok()?.as_bool()
                 || element.CurrentIsPassword().ok()?.as_bool()
             {
                 return None;
             }
-            hwnd as isize
+            (hwnd as isize, element)
         };
-        // In a console Ctrl+C can interrupt a running process.
         let (_, profile) = shelf.lock().unwrap().focus_window(hwnd, pid)?;
-        if !profile.allow_ctrl_c() {
-            return None;
-        }
-        Some((hwnd, pid))
+        Some((hwnd, pid, profile, element))
+    }
+
+    pub(super) fn same_source(
+        &mut self,
+        shelf: &Mutex<Shelf>,
+        source: &(isize, u32, AppProfile, IUIAutomationElement),
+    ) -> Option<bool> {
+        let (hwnd, pid, profile, element) = self.copy_source(shelf)?;
+        Some(
+            (hwnd, pid, profile) == (source.0, source.1, source.2)
+                && unsafe {
+                    self.automation()?
+                        .CompareElements(&source.3, &element)
+                        .ok()?
+                        .as_bool()
+                },
+        )
     }
 
     pub(super) fn compose(
