@@ -320,6 +320,47 @@ fn keep_first_image(data: &mut Vec<ClipboardData>) {
     });
 }
 
+#[cfg(all(test, windows, feature = "flutter"))]
+mod ruang_tests {
+    use super::*;
+
+    #[test]
+    fn ruang_image_lock_waits_for_the_poller_but_respects_revocation() {
+        let lock = ARBOARD_MTX.lock().unwrap();
+        assert!(ruang_lock(&|| false).is_none());
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| ruang_lock(&|| true).is_some());
+            std::thread::sleep(Duration::from_millis(30));
+            drop(lock);
+            assert!(waiting.join().unwrap());
+        });
+    }
+}
+
+#[cfg(all(windows, feature = "flutter"))]
+pub(crate) fn ruang_retry<T>(
+    current: &impl Fn() -> bool,
+    mut acquire: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    for delay in [0, 15, 30, 50, 75, 100] {
+        if delay != 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        if !current() {
+            return None;
+        }
+        if let Some(value) = acquire() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(all(windows, feature = "flutter"))]
+pub(crate) fn ruang_lock(current: &impl Fn() -> bool) -> Option<std::sync::MutexGuard<'static, ()>> {
+    ruang_retry(current, || ARBOARD_MTX.try_lock().ok())
+}
+
 /// Ordinary clipboard sync runs in a detached thread. An explicit paste needs
 /// a completed write and a way to reject another writer winning the race.
 #[cfg(all(windows, feature = "flutter"))]
@@ -343,15 +384,22 @@ pub(crate) fn set_ruang_image_sync(
         ],
         ClipboardSide::Host,
     );
-    let _lock = ARBOARD_MTX.try_lock().ok()?;
+    let _lock = ruang_lock(current)?;
     let mut ctx = ClipboardContext::new().ok()?;
-    if !current() {
-        return None;
-    }
     // arboard writes both PNG and CF_DIBV5 from the same RGBA image.
-    ctx.inner.set_formats(&data).ok()?;
+    ruang_retry(current, || match ctx.inner.set_formats(&data) {
+        Err(arboard::Error::ClipboardOccupied) => None,
+        result => Some(result),
+    })?
+    .ok()?;
     let sequence = unsafe { GetClipboardSequenceNumber() };
-    let readback = ctx.get_formats(&[ClipboardFormat::Special(TAG)]).ok()?;
+    let readback = ruang_retry(current, || {
+        match ctx.inner.get_formats(&[ClipboardFormat::Special(TAG)]) {
+            Err(arboard::Error::ClipboardOccupied) => None,
+            result => Some(result),
+        }
+    })?
+    .ok()?;
     let ours = matches!(readback.as_slice(), [ClipboardData::Special((_, bytes))]
         if bytes.as_slice() == marker.as_bytes());
     (ours && sequence != 0 && sequence == unsafe { GetClipboardSequenceNumber() })

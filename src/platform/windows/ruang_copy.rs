@@ -12,7 +12,9 @@ use image::{
 use serde_json::{json, Value};
 use std::{
     io::Cursor,
-    ptr, slice, thread,
+    ptr, slice,
+    sync::Mutex,
+    thread,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -60,7 +62,7 @@ impl Transfer {
         &mut self,
         epoch: u64,
         focus: &mut Focus,
-        shelf: &mut Shelf,
+        shelf: &Mutex<Shelf>,
         current: &impl Fn() -> bool,
     ) -> Option<Value> {
         self.0 = None;

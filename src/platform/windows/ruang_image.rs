@@ -77,16 +77,19 @@ impl Upload {
         Some(())
     }
 
-    pub(super) fn take(&mut self, epoch: u64, upload: &str) -> Option<RgbaImage> {
+    pub(super) fn peek_decoded(&mut self, epoch: u64, upload: &str) -> Option<RgbaImage> {
         if !self.pending(epoch, Instant::now()) || self.0.as_ref()?.upload != upload {
             return None;
         }
-        // Consume even on malformed payload or a failed paste. No implicit retries.
-        let p = self.0.take()?;
+        let p = self.0.as_ref()?;
         if p.bytes.len() != p.size || !p.bytes.ends_with(END) {
             return None;
         }
         decode(&p.bytes)
+    }
+
+    pub(super) fn commit(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -126,18 +129,21 @@ mod tests {
         image
             .push(1, "a", 0, png.len(), &crate::encode64(&png))
             .unwrap();
-        assert!(image.take(1, "b").is_none());
-        let pixels = image.take(1, "a").unwrap();
+        assert!(image.peek_decoded(1, "b").is_none());
+        let pixels = image.peek_decoded(1, "a").unwrap();
         assert_eq!(pixels.dimensions(), (3, 2));
         assert_eq!(pixels.into_raw(), vec![37; 24]);
-        assert!(image.take(1, "a").is_none());
+        // A failed clipboard open must allow retrying the same reviewed upload.
+        assert!(image.peek_decoded(1, "a").is_some());
+        image.commit();
+        assert!(image.peek_decoded(1, "a").is_none());
 
         let mut bad = png.clone();
         bad.pop();
         image
             .push(1, "b", 0, bad.len(), &crate::encode64(&bad))
             .unwrap();
-        assert!(image.take(1, "b").is_none());
+        assert!(image.peek_decoded(1, "b").is_none());
         assert!(decode(&sample(8193, 1)).is_none());
         assert!(decode(b"not a png").is_none());
     }
@@ -164,7 +170,7 @@ mod tests {
         assert!(image.push(1, "a", 1, size, &data).is_some());
         assert!(image.push(1, "a", 1, size, &data).is_none());
         assert!(image.push(1, "a", 2, size, &last).is_some());
-        assert!(image.take(1, "a").is_none());
+        assert!(image.peek_decoded(1, "a").is_none());
         assert!(image.push(1, "c", 0, size, &data).is_some());
         assert!(!image.pending(2, Instant::now()));
         assert!(image.push(2, "c", 1, size, &data).is_none());

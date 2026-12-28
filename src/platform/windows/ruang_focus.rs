@@ -5,7 +5,7 @@ use crate::{
     server::input_service::ruang_insert,
 };
 use serde_json::{json, Value};
-use std::{thread, time::Duration};
+use std::{sync::Mutex, thread, time::Duration};
 use uuid::Uuid;
 use winapi::um::winuser::{
     GetAsyncKeyState, GetClipboardSequenceNumber, GetForegroundWindow, GetWindowThreadProcessId,
@@ -51,7 +51,7 @@ impl Drop for Focus {
 }
 
 impl Focus {
-    pub(super) fn copy_source(&mut self, shelf: &mut Shelf) -> Option<(isize, u32)> {
+    pub(super) fn copy_source(&mut self, shelf: &Mutex<Shelf>) -> Option<(isize, u32)> {
         let api = self.automation()?;
         let mut pid = 0;
         let hwnd = unsafe {
@@ -69,21 +69,23 @@ impl Focus {
             hwnd as isize
         };
         // In a console Ctrl+C can interrupt a running process.
-        shelf.focus_window(hwnd, pid)?;
+        shelf.lock().unwrap().focus_window(hwnd, pid)?;
         Some((hwnd, pid))
     }
 
     pub(super) fn image_paste(
         &mut self,
-        shelf: &mut Shelf,
+        shelf: &Mutex<Shelf>,
         token: Option<&str>,
         field: Option<&str>,
         pixels: image::RgbaImage,
         current: &impl Fn() -> bool,
+        commit: impl FnOnce(),
     ) -> Option<Value> {
         let (token, field) = match (token, field) {
             (None, None) => {
                 set_ruang_image_sync(pixels, current)?;
+                commit();
                 return current().then(|| json!({"pasted": false}));
             }
             (Some(token), Some(field)) => (token, field),
@@ -125,7 +127,11 @@ impl Focus {
                                 && reply["field"] == field
                         })
             },
-            || set_ruang_image_sync(pixels, &ready),
+            || {
+                let sequence = set_ruang_image_sync(pixels, &ready)?;
+                commit();
+                Some(sequence)
+            },
             |sequence| {
                 ready()
                     && unsafe { GetClipboardSequenceNumber() } == sequence
@@ -136,7 +142,7 @@ impl Focus {
 
     pub(super) fn insert(
         &mut self,
-        shelf: &mut Shelf,
+        shelf: &Mutex<Shelf>,
         token: &str,
         field: &str,
         mut text: &str,
@@ -208,7 +214,7 @@ impl Focus {
 
     pub(super) fn probe(
         &mut self,
-        shelf: &mut Shelf,
+        shelf: &Mutex<Shelf>,
         click: Option<(i32, i32)>,
         field: Option<&str>,
         current: &impl Fn() -> bool,
@@ -235,7 +241,7 @@ impl Focus {
 
     fn inspect(
         &mut self,
-        shelf: &mut Shelf,
+        shelf: &Mutex<Shelf>,
         click: Option<(i32, i32)>,
         verify: Option<&Target>,
         current: &impl Fn() -> bool,
@@ -305,7 +311,7 @@ impl Focus {
             }
             rect
         };
-        let window = shelf.focus_window(hwnd as isize, pid)?;
+        let window = shelf.lock().unwrap().focus_window(hwnd as isize, pid)?;
         if !current() {
             return None;
         }

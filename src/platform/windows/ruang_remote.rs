@@ -1,4 +1,4 @@
-//! One bounded, lazily started desktop worker per authorized connection.
+//! Bounded poll and transfer workers private to each authorized connection.
 //! Markers pass through RustDesk's existing input queue, never a UI broadcast.
 #[path = "ruang_image.rs"]
 mod crop;
@@ -19,7 +19,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, RecvTimeoutError, SyncSender},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -37,6 +37,10 @@ const DESKTOP_TIMEOUT: Duration = Duration::from_millis(2500);
 pub(crate) const MAX_INSERT_BYTES: usize = 64 * 1024;
 const INSERT_TIMEOUT: Duration = Duration::from_secs(29);
 const QUEUE_LIMIT: usize = 4;
+
+pub(crate) fn passive_clipboard(platform: &str) -> bool {
+    !platform.eq_ignore_ascii_case("ios") && !platform.eq_ignore_ascii_case("ipados")
+}
 
 pub(crate) fn on_desktop() -> bool {
     if desktop_changed() {
@@ -123,6 +127,10 @@ enum Request {
 }
 
 impl Request {
+    fn poll(&self) -> bool {
+        matches!(self, Self::Windows { .. } | Self::Foreground { .. })
+    }
+
     fn parse(raw: &str, last: u64) -> Option<Self> {
         if raw.len() > MAX_INSERT_BYTES {
             return None;
@@ -324,20 +332,31 @@ impl Gate {
 struct Worker {
     started: Instant,
     gate: Arc<Gate>,
-    sender: Arc<SyncSender<Option<Job>>>,
+    fast: Arc<SyncSender<Option<Job>>>,
+    transfer: Arc<SyncSender<Option<Job>>>,
 }
 
 impl Worker {
-    fn start(reply: impl Fn(Instant, String) -> bool + Send + 'static) -> Option<Self> {
-        let (sender, receiver) = sync_channel(QUEUE_LIMIT);
+    fn start(reply: impl Fn(Instant, String) -> bool + Send + Sync + 'static) -> Option<Self> {
         let gate = Arc::new(Gate::default());
-        let worker = Self {
+        let shelf = Arc::new(Mutex::new(Shelf::new()));
+        let reply = Arc::new(reply);
+        Some(Self {
             started: Instant::now(),
-            gate: gate.clone(),
-            sender: Arc::new(sender),
-        };
-        let result = thread::Builder::new().name("ruang".into()).spawn(move || {
-            let mut shelf = Shelf::new();
+            fast: Self::spawn("ruang-fast", gate.clone(), shelf.clone(), reply.clone())?,
+            transfer: Self::spawn("ruang-transfer", gate.clone(), shelf, reply)?,
+            gate,
+        })
+    }
+
+    fn spawn(
+        name: &str,
+        gate: Arc<Gate>,
+        shelf: Arc<Mutex<Shelf>>,
+        reply: Arc<dyn Fn(Instant, String) -> bool + Send + Sync>,
+    ) -> Option<Arc<SyncSender<Option<Job>>>> {
+        let (sender, receiver) = sync_channel::<Option<Job>>(QUEUE_LIMIT);
+        let result = thread::Builder::new().name(name.into()).spawn(move || {
             let mut focus = focus::Focus::new();
             let mut image = crop::Upload::default();
             let mut copy = selection::Transfer::default();
@@ -372,25 +391,33 @@ impl Worker {
                 let result = if !missing_click && current() {
                     match &job.request {
                         Request::Focus { field, .. } => {
-                            focus.probe(&mut shelf, job.click, field.as_deref(), &current)
+                            focus.probe(&shelf, job.click, field.as_deref(), &current)
                         }
-                        Request::Windows { .. } => shelf.list(),
-                        Request::Activate { token, .. } => shelf.activate(token, &current),
-                        Request::Foreground { .. } => shelf.foreground(),
+                        Request::Windows { .. } => shelf.lock().unwrap().list(),
+                        Request::Activate { token, .. } => {
+                            shelf.lock().unwrap().activate(token, &current)
+                        }
+                        Request::Foreground { .. } => shelf.lock().unwrap().foreground(),
                         Request::Adapt {
                             token,
                             width,
                             height,
                             active_only,
                             ..
-                        } => shelf.adapt(token, *width, *height, *active_only, &current),
+                        } => shelf.lock().unwrap().adapt(
+                            token,
+                            *width,
+                            *height,
+                            *active_only,
+                            &current,
+                        ),
                         Request::Insert {
                             token, field, text, ..
-                        } => focus.insert(&mut shelf, token, field, text, &current, || {
-                            gate.valid(&job)
-                        }),
+                        } => {
+                            focus.insert(&shelf, token, field, text, &current, || gate.valid(&job))
+                        }
                         Request::Copy { .. } => {
-                            copy.start(job.clipboard_epoch, &mut focus, &mut shelf, &current)
+                            copy.start(job.clipboard_epoch, &mut focus, &shelf, &current)
                         }
                         Request::ReadCopy { ticket, index, .. } => {
                             copy.read(job.clipboard_epoch, ticket, *index)
@@ -410,15 +437,16 @@ impl Worker {
                             field,
                             ..
                         } => image
-                            .take(job.clipboard_epoch, upload)
+                            .peek_decoded(job.clipboard_epoch, upload)
                             .filter(|_| current())
                             .and_then(|pixels| {
                                 focus.image_paste(
-                                    &mut shelf,
+                                    &shelf,
                                     token.as_deref(),
                                     field.as_deref(),
                                     pixels,
                                     &current,
+                                    || image.commit(),
                                 )
                             }),
                         Request::Arrange {
@@ -427,7 +455,7 @@ impl Worker {
                             stacked,
                             focus,
                             ..
-                        } => shelf.arrange(
+                        } => shelf.lock().unwrap().arrange(
                             tokens,
                             share.unwrap_or(60),
                             stacked.unwrap_or(false),
@@ -463,7 +491,7 @@ impl Worker {
             hbb_common::log::trace!("Ruang worker could not start");
             return None;
         }
-        Some(worker)
+        Some(Arc::new(sender))
     }
 }
 
@@ -472,7 +500,8 @@ impl Drop for Worker {
         self.gate.revoked.store(true, Ordering::Release);
         // Wake an idle receiver even if there are markers behind a slow input
         // event. A full queue already wakes the worker and it observes revoked.
-        let _ = self.sender.try_send(None);
+        let _ = self.fast.try_send(None);
+        let _ = self.transfer.try_send(None);
     }
 }
 
@@ -488,7 +517,7 @@ impl Host {
         &mut self,
         raw: &str,
         clipboard: bool,
-        reply: impl Fn(Instant, String) -> bool + Send + 'static,
+        reply: impl Fn(Instant, String) -> bool + Send + Sync + 'static,
     ) -> Option<Marker> {
         let request = Request::parse(raw, self.last)?;
         self.last = request.header().1;
@@ -521,16 +550,19 @@ impl Host {
             0
         };
         // A read-only poll must not invalidate the click currently being probed.
-        if !matches!(request, Request::Foreground { .. }) {
+        let sender = if request.poll() {
+            &worker.fast
+        } else {
             worker.gate.focus.store(focus, Ordering::Release);
-        }
+            &worker.transfer
+        };
         worker.gate.set_clipboard(clipboard);
         // Bound markers even if RustDesk's ordinary input queue is backed up.
-        if Arc::strong_count(&worker.sender) > QUEUE_LIMIT {
+        if Arc::strong_count(sender) > QUEUE_LIMIT {
             return None;
         }
         Some(Marker {
-            sender: worker.sender.clone(),
+            sender: sender.clone(),
             job: Job {
                 request,
                 start: Instant::now(),
@@ -631,6 +663,26 @@ mod tests {
         }
         assert!(Request::parse(r#"{"op":"foreground","id":2}"#, 1).is_some());
         assert!(Request::parse(r#"{"op":"foreground","id":2,"token":"other"}"#, 1).is_none());
+    }
+
+    #[test]
+    fn ruang_windows_and_foreground_polls_leave_transfers_valid() {
+        let mut host = Host::default();
+        let copy = host
+            .request(r#"{"op":"copy","id":1}"#, true, |_, _| false)
+            .unwrap();
+        let poll = host
+            .request(r#"{"op":"windows","id":2}"#, true, |_, _| false)
+            .unwrap();
+        let gate = &host.worker.as_ref().unwrap().gate;
+        assert!(gate.valid(&copy.job));
+        assert!(!Arc::ptr_eq(&copy.sender, &poll.sender));
+        let _foreground = host
+            .request(r#"{"op":"foreground","id":3}"#, true, |_, _| false)
+            .unwrap();
+        assert!(host.worker.as_ref().unwrap().gate.valid(&copy.job));
+        host.cancel_focus();
+        assert!(!host.worker.as_ref().unwrap().gate.valid(&copy.job));
     }
 
     #[test]

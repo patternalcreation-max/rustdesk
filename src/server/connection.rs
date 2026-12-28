@@ -445,6 +445,8 @@ pub struct Connection<'a> {
     tx_input: std_mpsc::Sender<MessageInput>,
     #[cfg(all(windows, feature = "flutter"))]
     ruang: ruang::Host,
+    #[cfg(all(windows, feature = "flutter"))]
+    ruang_passive_clipboard_sync: bool,
     // handle input messages
     video_ack_required: bool,
     server_audit_conn: String,
@@ -681,6 +683,8 @@ impl Connection<'_> {
             tx_input,
             #[cfg(all(windows, feature = "flutter"))]
             ruang: Default::default(),
+            #[cfg(all(windows, feature = "flutter"))]
+            ruang_passive_clipboard_sync: false,
             video_ack_required: false,
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
@@ -1195,7 +1199,7 @@ impl Connection<'_> {
                                 Some(misc::Union::RuangEvent(payload))
                                     if !conn.is_authed_remote_conn()
                                         || !conn.peer_keyboard_enabled()
-                                        || !conn.ruang.accepts_reply(instant.into(), payload, conn.can_sub_clipboard_service()) => continue,
+                                        || !conn.ruang.accepts_reply(instant.into(), payload, conn.can_send_clipboard()) => continue,
                                 Some(misc::Union::StopService(_)) => {
                                     conn.send_close_reason_no_retry("").await;
                                     conn.on_close("stop service", false).await;
@@ -1221,6 +1225,9 @@ impl Connection<'_> {
                                 msg = Arc::new(new_msg);
                             }
                         }
+                        #[cfg(all(windows, feature = "flutter"))]
+                        Some(message::Union::Clipboard(_) | message::Union::MultiClipboards(_))
+                            if !conn.ruang_passive_clipboard_sync => continue,
                         Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
@@ -2509,6 +2516,14 @@ impl Connection<'_> {
 
     #[inline]
     fn can_sub_clipboard_service(&self) -> bool {
+        #[cfg(all(windows, feature = "flutter"))]
+        if !self.ruang_passive_clipboard_sync {
+            return false;
+        }
+        self.can_send_clipboard()
+    }
+
+    fn can_send_clipboard(&self) -> bool {
         self.clipboard_enabled()
             && self.peer_keyboard_enabled()
             && crate::get_builtin_option(keys::OPTION_ONE_WAY_CLIPBOARD_REDIRECTION) != "Y"
@@ -2641,8 +2656,19 @@ impl Connection<'_> {
             msg.set_misc(misc);
             tx.send((issued.into(), Arc::new(msg))).is_ok()
         }) {
-            if marker.reads_clipboard() && !self.can_sub_clipboard_service() {
+            if marker.reads_clipboard() && !self.can_send_clipboard() {
                 return;
+            }
+            // A non-iOS controller can opt into Ruang after login too.
+            if self.ruang_passive_clipboard_sync {
+                self.ruang_passive_clipboard_sync = false;
+                if let Some(s) = self.server.upgrade() {
+                    s.write().unwrap().subscribe(
+                        super::clipboard_service::NAME,
+                        self.inner.clone(),
+                        false,
+                    );
+                }
             }
             if self.tx_input.send(MessageInput::Ruang(marker)).is_err() {
                 self.ruang.revoke();
@@ -3057,6 +3083,10 @@ impl Connection<'_> {
     }
 
     async fn handle_login_request_without_validation(&mut self, lr: &LoginRequest) {
+        #[cfg(all(windows, feature = "flutter"))]
+        if !self.authorized {
+            self.ruang_passive_clipboard_sync = ruang::passive_clipboard(&lr.my_platform);
+        }
         self.lr = lr.clone();
         self.peer_argb = crate::str2color(&format!("{}{}", &lr.my_id, &lr.my_platform), 0xff);
         if let Some(o) = lr.option.as_ref() {
@@ -8054,6 +8084,16 @@ mod test {
                 expected
             );
         }
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    #[test]
+    fn ruang_ipad_login_never_subscribes_to_passive_clipboard() {
+        assert!(!ruang::passive_clipboard(
+            &hbb_common::whoami::Platform::Ios.to_string()
+        ));
+        assert!(!ruang::passive_clipboard("iPadOS"));
+        assert!(ruang::passive_clipboard("Windows"));
     }
 
     #[test]
