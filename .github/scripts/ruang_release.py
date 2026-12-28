@@ -114,8 +114,9 @@ def main():
     else:
         versions["xcode"] = output("xcodebuild", "-version")
         versions["cocoapods"] = output("pod", "--version")
-        if not versions["xcode"].startswith("Xcode 16.4\n"):
-            raise ValueError("Expected Xcode 16.4")
+        expected = os.environ.get("RUANG_XCODE_VERSION", "16.4")
+        if expected not in ("16.2", "16.4") or not versions["xcode"].startswith(f"Xcode {expected}\n"):
+            raise ValueError(f"Unexpected Xcode version: {versions['xcode']}")
     inputs = ["Cargo.lock", "flutter/pubspec.lock", "src/bridge_generated.rs",
               "src/bridge_generated.io.rs", "flutter/lib/generated_bridge.dart",
               "flutter/lib/generated_bridge.freezed.dart"]

@@ -3,6 +3,9 @@
 set -euo pipefail
 : "${RUANG_GIT_SHA:?}" "${RUANG_BUILD_NUM:?}"
 
+# Rust otherwise links for iOS 10, which lacks symbols used by the iOS 15 codecs.
+export IPHONEOS_DEPLOYMENT_TARGET=15.0
+rustc --target aarch64-apple-ios --print deployment-target | grep -Fx 'IPHONEOS_DEPLOYMENT_TARGET=15.0'
 cargo build --locked --features flutter,hwcodec --release --target aarch64-apple-ios --lib
 core=target/aarch64-apple-ios/release/liblibrustdesk.a
 lipo "$core" -verify_arch arm64
