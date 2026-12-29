@@ -8,7 +8,8 @@ import '../widgets/adaptive_display.dart';
 class RuangPreferences {
   RuangPreferences(this.read, this.write);
   static bool perPeer(String key) =>
-      key == 'restore-pc' || key == 'motion' || key == 'pace' || key.startsWith('chat-');
+      key == 'restore-pc' || key == 'motion' || key == 'pace' ||
+      key == 'pinned-apps' || key.startsWith('chat-');
   factory RuangPreferences.forPeer(
     String id,
     String Function(String) read,

@@ -88,13 +88,17 @@ extension _RuangSession on _RemotePageState {
     WidgetsBinding.instance.pointerRouter.addGlobalRoute(_idleTouchRoute);
     HardwareKeyboard.instance.addHandler(_idleKeyRoute);
     RuangClipboardMessenger.active = true;
-    _quick = RuangQuickApps();
     _fastTaps = _pref('fast-taps') != 'N';
     _assistSelection = _pref('selection-assist') != 'N';
     _smoothScroll = _pref('smooth-scroll') != 'N';
     _prefs = RuangPreferences.forPeer(widget.id, _pref, _save,
       (id, key) => bind.mainGetPeerFlutterOptionSync(id:id, k:'ruang-ipad-$key'),
       (id, key, value) => bind.mainSetPeerFlutterOptionSync(id:id, k:'ruang-ipad-$key', v:value),
+    );
+    _quick = RuangQuickApps(
+      pins: RuangAppPin.decode(_prefs.get('pinned-apps')),
+      onPinsChanged: (pins) =>
+          _prefs.save('pinned-apps', RuangAppPin.encode(pins)),
     );
     _selection.onAssistedRelease=_selectionCallout;
     _barOnTop = _pref('bar-top') == 'Y';

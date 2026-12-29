@@ -113,7 +113,8 @@ extension _RuangBarSession on _RemotePageState {
 
   Widget _buildBar(RuangField? chat, bool keyboard) => RuangLivingCapsule(
       apps: _quick.apps, active:_quick.active, keyboard:keyboard,
-      onInteraction:_dockInteraction, onPick:_pickWindow, onAction:_action,
+      onInteraction:_dockInteraction, onPick:_pickWindow, onPin:_quick.togglePin,
+      onAction:_action,
       onTop:_barOnTop, onDock:_dockBar, onControls:_openLive, onCompose:_compose,
       idle:_prefs.enabled('auto-hide') ? _prefs.idle : null,
       haptics:_prefs.enabled('taptic'),style:_glassStyle,

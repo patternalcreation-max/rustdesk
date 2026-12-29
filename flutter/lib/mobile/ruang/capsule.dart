@@ -54,6 +54,7 @@ class RuangLivingCapsule extends StatefulWidget {
       this.onSubmit,
       this.chatIdentity,
       this.onNewline,
+      this.onPin,
       this.onCopy,
       this.onSnip,
       this.idle,
@@ -71,6 +72,7 @@ class RuangLivingCapsule extends StatefulWidget {
   final bool keyboard, onTop, haptics, canType, canPaste, canApps, showKeys;
   final List<RuangChord> favorites;
   final ValueChanged<RuangApp> onPick;
+  final ValueChanged<RuangApp>? onPin;
   final ValueChanged<RuangAction> onAction;
   final ValueChanged<RuangChord> onChord;
   final VoidCallback onCompose, onControls;
@@ -165,6 +167,7 @@ class _LivingState extends State<RuangLivingCapsule> {
               child: InkWell(
                   borderRadius: BorderRadius.circular(22),
                   onTap: () => w.onPick(app),
+                   onLongPress: w.onPin == null ? null : () => w.onPin!(app),
                   child: Ink(
                       decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(22),
