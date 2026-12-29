@@ -26,6 +26,7 @@ void main() {
     double scale = 1,
     bool dark = false,
     bool peersEmpty = false,
+    Widget peers = const Placeholder(),
   }) {
     void submit() => submitted.add(controller.text);
     return MaterialApp(
@@ -52,7 +53,7 @@ void main() {
                 clearLabel: 'Hapus',
               ),
               peersTitle: const Text('Sesi terkini'),
-              peers: const Placeholder(),
+              peers: peers,
             ),
           ),
         ),
@@ -185,6 +186,50 @@ void main() {
         tester.getSize(find.byKey(const ValueKey('ruang-empty-card'))).height,
         lessThan(340));
     expect(find.byType(FilledButton), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty library keeps a fixed-header peer loader bounded',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const peerLoader = Column(
+      key: ValueKey('peer-loader-stub'),
+      children: [
+        SizedBox(height: 32),
+        Expanded(child: Placeholder()),
+      ],
+    );
+    await tester.pumpWidget(home(peersEmpty: true, peers: peerLoader));
+
+    expect(find.byKey(const ValueKey('ruang-empty-card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('peer-loader-stub')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty library keeps peer tabs usable for discovery loading',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var discoveryLoaded = false;
+    final peerPageStub = Column(
+      key: const ValueKey('peer-page-stub'),
+      children: [
+        SizedBox(
+          height: 32,
+          child: TextButton(
+            onPressed: () => discoveryLoaded = true,
+            child: const Text('Discovered'),
+          ),
+        ),
+        const Expanded(child: Placeholder()),
+      ],
+    );
+    await tester.pumpWidget(home(peersEmpty: true, peers: peerPageStub));
+
+    expect(find.text('Discovered'), findsOneWidget);
+    await tester.tap(find.text('Discovered'));
+    expect(discoveryLoaded, isTrue);
     expect(tester.takeException(), isNull);
   });
 

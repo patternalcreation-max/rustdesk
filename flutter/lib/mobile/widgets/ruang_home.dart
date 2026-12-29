@@ -285,14 +285,10 @@ class RuangConnection extends StatelessWidget {
             ]),
             const SizedBox(height: 16),
             if (peersEmpty) ...[
+              // Keep the peer page mounted and expose its 32px tab switcher
+              // so an empty Recent tab can still load another peer source.
+              SizedBox(height: 64, child: peers),
               emptyCard,
-              // Keep the peer loader alive while the compact state is shown.
-              // A finite offstage height also keeps PeerTabPage's Expanded
-              // child out of an unbounded Column.
-              Offstage(
-                offstage: true,
-                child: SizedBox(height: 1, child: peers),
-              ),
             ] else
               Expanded(child: peers),
           ],
