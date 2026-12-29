@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
+import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 
 typedef RuangReply = Map<String, dynamic>;
@@ -14,12 +15,15 @@ class RuangLink {
     required this.send,
     this.capabilitiesV2,
     this.allowSnip,
+    this.allowPins,
     this.allowStage,
   });
   final bool Function() allowed;
   final int Function() capabilities;
   final int Function()? capabilitiesV2;
-  final bool Function()? allowSnip, allowStage;
+  final bool Function()? allowSnip, allowStage, allowPins;
+  bool get canPin => canSnip && allowPins?.call() == true;
+  final pins = RuangPins();
   bool get canResizeStage => supports(64) && allowStage?.call() == true;
   bool get canSnip => supports(512) && allowSnip?.call() == true;
   final Future<void> Function(String message) send;
@@ -89,8 +93,13 @@ class RuangLink {
       'copy': 512,
       'readcopy': 512,
       'snip_capture': 512,
+      'snip_pin': 512,
+      'snip_open': 512,
+      'snip_clear': 512,
       'stage_resize': 64,
     };
+    final pin = const {'snip_pin', 'snip_open', 'snip_clear'}.contains(op);
+    if (pin && !canPin) return Future.value();
     if (op == 'stage_resize' && !canResizeStage) return Future.value();
     if (op == 'snip_capture' && !canSnip) return Future.value();
     final composing = op == 'compose_chunk' || op == 'compose_deliver';
@@ -108,7 +117,7 @@ class RuangLink {
       Duration(
         milliseconds: op == 'focus'
             ? 700
-            : op == 'snip_capture'
+            : op == 'snip_capture' || pin
                 ? 5000
                 : composing || op == 'insert' || op == 'imagepaste'
                     ? 30000
@@ -125,7 +134,8 @@ class RuangLink {
         if (!supports(mask) ||
             (op == 'stage_resize' && !canResizeStage) ||
             (composing && !canCompose) ||
-            (op == 'snip_capture' && !canSnip)) {
+            (op == 'snip_capture' && !canSnip) ||
+            (pin && !canPin)) {
           _finish(id, null);
           return;
         }
@@ -168,6 +178,7 @@ class RuangLink {
   }
 
   void invalidate() {
+    pins.clear();
     _epoch++;
     for (final id in _pending.keys.toList()) {
       _finish(id, null);
@@ -177,6 +188,87 @@ class RuangLink {
   void dispose() {
     _disposed = true;
     invalidate();
+  }
+}
+
+typedef RuangPin = ({
+  int display,
+  String slot,
+  int width,
+  int height,
+  String thumb,
+  DateTime until
+});
+
+class RuangPins {
+  final _entries = <RuangPin>[];
+  Timer? _expiry;
+
+  bool add(int display, RuangReply reply, DateTime start) {
+    final slot = reply['slot'],
+        w = reply['w'],
+        h = reply['h'],
+        thumb = reply['thumb'];
+    if (slot is! String ||
+        !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+            .hasMatch(slot) ||
+        w is! int ||
+        h is! int ||
+        w < 1 ||
+        h < 1 ||
+        w > 8192 ||
+        h > 8192 ||
+        w * h > 16777216 ||
+        thumb is! String ||
+        thumb.length > 15000) return false;
+    try {
+      // Only a single small lossless VP8L image. Reject animated or oversized containers before decoding.
+      final bytes = base64Decode(thumb);
+      if (bytes.length < 25 || bytes.length > 11000) return false;
+      final data = ByteData.sublistView(bytes);
+      if (data.getUint32(0) != 0x52494646 ||
+          data.getUint32(4, Endian.little) != bytes.length - 8 ||
+          data.getUint32(8) != 0x57454250 ||
+          data.getUint32(12) != 0x5650384c ||
+          bytes[20] != 0x2f) return false;
+      final size = data.getUint32(16, Endian.little);
+      if (size < 5 || 20 + size + (size & 1) != bytes.length) return false;
+      final dims = data.getUint32(21, Endian.little);
+      if ((dims & 0x3fff) >= 112 ||
+          ((dims >> 14) & 0x3fff) >= 112 ||
+          dims >> 29 != 0) return false;
+    } on FormatException {
+      return false;
+    }
+    _entries.removeWhere((p) => p.slot == slot);
+    _entries.insert(0, (
+      display: display,
+      slot: slot,
+      width: w,
+      height: h,
+      thumb: thumb,
+      until: start.add(const Duration(minutes: 3))
+    ));
+    if (_entries.length > 8) _entries.removeLast();
+    _expiry ??= Timer.periodic(
+        const Duration(seconds: 1), (_) => _prune(DateTime.now()));
+    return true;
+  }
+
+  void _prune(DateTime now) {
+    _entries.removeWhere((e) => !now.isBefore(e.until));
+    if (_entries.isEmpty) clear();
+  }
+
+  List<RuangPin> current(int display, DateTime now) {
+    _prune(now);
+    return _entries.where((e) => e.display == display).toList(growable: false);
+  }
+
+  void clear() {
+    _expiry?.cancel();
+    _expiry = null;
+    _entries.clear();
   }
 }
 
@@ -240,7 +332,8 @@ class RuangTyping {
   RuangField? current;
   RuangField? bookmark;
   RuangField? _identifying;
-  bool get identifying => _identifying != null && identical(_identifying, current);
+  bool get identifying =>
+      _identifying != null && identical(_identifying, current);
 
   Future<bool> identify(RuangField field, Future<void> Function() refresh,
       bool Function() active) async {
@@ -248,12 +341,16 @@ class RuangTyping {
     _identifying = field;
     try {
       await refresh();
-      return serial == _serial && epoch == link.epoch &&
-          identical(field, current) && ready() && active();
+      return serial == _serial &&
+          epoch == link.epoch &&
+          identical(field, current) &&
+          ready() &&
+          active();
     } finally {
       if (identical(_identifying, field)) _identifying = null;
     }
   }
+
   void cancel({bool clear = false}) {
     _serial++;
     current = null;

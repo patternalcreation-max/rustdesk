@@ -79,6 +79,8 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
         #[cfg(feature = "flutter")]
         map.insert("ruang_snip_png_v1".into(), Value::Bool(true));
         #[cfg(feature = "flutter")]
+        map.insert("ruang_pins_v1".into(), Value::Bool(true));
+        #[cfg(feature = "flutter")]
         if map.get("idd_impl").and_then(Value::as_str) == Some("rustdesk_idd") && stage_supported()
         {
             map.insert("ruang_stage_resize_v1".into(), Value::Bool(true));

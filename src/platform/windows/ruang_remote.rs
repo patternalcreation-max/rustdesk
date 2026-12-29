@@ -6,6 +6,8 @@ mod compose;
 mod crop;
 #[path = "ruang_focus.rs"]
 mod focus;
+#[path = "ruang_pins.rs"]
+mod pins;
 #[path = "ruang_copy.rs"]
 mod selection;
 #[path = "ruang_text.rs"]
@@ -145,6 +147,27 @@ enum Request {
         w: u32,
         h: u32,
     },
+    #[serde(rename = "snip_pin")]
+    SnipPin {
+        id: u64,
+        display: usize,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+    },
+    #[serde(rename = "snip_open")]
+    SnipOpen {
+        id: u64,
+        display: usize,
+        slot: String,
+        #[serde(default)]
+        marks: Vec<pins::Mark>,
+    },
+    #[serde(rename = "snip_clear")]
+    SnipClear {
+        id: u64,
+    },
     ReadCopy {
         id: u64,
         ticket: String,
@@ -180,6 +203,9 @@ impl Request {
                 | Self::ReadCopy { .. }
                 | Self::SelectionCapture { .. }
                 | Self::SnipCapture { .. }
+                | Self::SnipPin { .. }
+                | Self::SnipOpen { .. }
+                | Self::SnipClear { .. }
         )
     }
 
@@ -268,7 +294,9 @@ impl Request {
                     }
             }
             Self::Copy { .. } | Self::SelectionCapture { .. } => true,
-            Self::SnipCapture { x, y, w, h, .. } => Crop {
+            Self::SnipOpen { slot, marks, .. } => valid(slot) && pins::valid(marks),
+            Self::SnipClear { .. } => true,
+            Self::SnipCapture { x, y, w, h, .. } | Self::SnipPin { x, y, w, h, .. } => Crop {
                 x: *x,
                 y: *y,
                 w: *w,
@@ -329,6 +357,9 @@ impl Request {
             Self::ComposeDeliver { id, .. } => ("compose_deliver", *id),
             Self::Copy { id } => ("copy", *id),
             Self::SelectionCapture { id } => ("selection_capture", *id),
+            Self::SnipPin { id, .. } => ("snip_pin", *id),
+            Self::SnipOpen { id, .. } => ("snip_open", *id),
+            Self::SnipClear { id } => ("snip_clear", *id),
             Self::SnipCapture { id, .. } => ("snip_capture", *id),
             Self::ReadCopy { id, .. } => ("readcopy", *id),
             Self::Image { id, .. } => ("image", *id),
@@ -381,8 +412,10 @@ impl Marker {
         active: usize,
         lookup: impl FnOnce(usize) -> Option<DisplayInfo>,
     ) {
-        if let Request::SnipCapture { display, .. } | Request::StageResize { display, .. } =
-            self.job.request
+        if let Request::SnipCapture { display, .. }
+        | Request::SnipPin { display, .. }
+        | Request::SnipOpen { display, .. }
+        | Request::StageResize { display, .. } = self.job.request
         {
             if display == active {
                 self.job.display = lookup(active);
@@ -449,6 +482,8 @@ impl Gate {
             }
             Request::Copy { id }
             | Request::SelectionCapture { id }
+            | Request::SnipPin { id, .. }
+            | Request::SnipOpen { id, .. }
             | Request::SnipCapture { id, .. } => {
                 clipboard()
                     && self.focus.load(Ordering::Acquire) == id
@@ -523,22 +558,28 @@ impl Worker {
             let mut image = crop::Upload::default();
             let mut draft = compose::Draft::default();
             let mut copy = selection::Transfer::default();
+            let mut pins = pins::Pins::default();
             loop {
                 // An abandoned upload must expire even on an otherwise idle connection.
                 let epoch = || gate.clipboard_epoch.load(Ordering::Acquire);
                 let pending_copy =
                     copy.pending(gate.capture_epoch.load(Ordering::Acquire), Instant::now());
+                let pending_pins =
+                    pins.pending(gate.capture_epoch.load(Ordering::Acquire), Instant::now());
                 let pending_draft = draft.pending(epoch(), Instant::now());
-                let next =
-                    if image.pending(epoch(), Instant::now()) || pending_copy || pending_draft {
-                        match receiver.recv_timeout(Duration::from_millis(250)) {
-                            Ok(item) => item,
-                            Err(RecvTimeoutError::Timeout) => continue,
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    } else {
-                        receiver.recv().ok().flatten()
-                    };
+                let next = if image.pending(epoch(), Instant::now())
+                    || pending_copy
+                    || pending_draft
+                    || pending_pins
+                {
+                    match receiver.recv_timeout(Duration::from_millis(250)) {
+                        Ok(item) => item,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    receiver.recv().ok().flatten()
+                };
                 let Some(job) = next else { break };
                 if gate.revoked.load(Ordering::Acquire) {
                     break;
@@ -632,17 +673,35 @@ impl Worker {
                         Request::Copy { .. } | Request::SelectionCapture { .. } => {
                             copy.start(job.clipboard_epoch, &mut focus, &shelf, &current)
                         }
-                        Request::SnipCapture { x, y, w, h, .. } => {
+                        Request::SnipClear { .. } => {
+                            pins = pins::Pins::default();
+                            copy = selection::Transfer::default();
+                            Some(json!({}))
+                        }
+                        Request::SnipOpen { slot, marks, .. } => job
+                            .display
+                            .as_ref()
+                            .and_then(|display| {
+                                pins.open(job.clipboard_epoch, display, slot, marks, Instant::now())
+                            })
+                            .filter(|_| current())
+                            .and_then(|png| copy.store(job.clipboard_epoch, "png", png)),
+                        Request::SnipPin { x, y, w, h, .. }
+                        | Request::SnipCapture { x, y, w, h, .. } => {
                             let crop = Crop {
                                 x: *x,
                                 y: *y,
                                 w: *w,
                                 h: *h,
                             };
-                            job.display
-                                .as_ref()
-                                .and_then(|display| crop.capture(display, &current))
-                                .and_then(|png| copy.store(job.clipboard_epoch, "png", png))
+                            job.display.as_ref().and_then(|display| {
+                                let png = crop.capture(display, &current)?;
+                                if op == "snip_pin" {
+                                    pins.pin(job.clipboard_epoch, display, png, job.start)
+                                } else {
+                                    copy.store(job.clipboard_epoch, "png", png)
+                                }
+                            })
                         }
                         Request::ReadCopy { ticket, index, .. } => {
                             copy.read(job.clipboard_epoch, ticket, *index)
@@ -758,6 +817,9 @@ impl Host {
                     | Request::Copy { .. }
                     | Request::SelectionCapture { .. }
                     | Request::SnipCapture { .. }
+                    | Request::SnipOpen { .. }
+                    | Request::SnipPin { .. }
+                    | Request::SnipClear { .. }
                     | Request::ReadCopy { .. }
             ) {
                 return None;
@@ -776,6 +838,8 @@ impl Host {
                 | Request::Copy { .. }
                 | Request::SelectionCapture { .. }
                 | Request::SnipCapture { .. }
+                | Request::SnipPin { .. }
+                | Request::SnipOpen { .. }
         ) {
             self.last
         } else {
@@ -843,7 +907,8 @@ impl Host {
             op: &'a str,
         }
         serde_json::from_str::<Header>(payload).is_ok_and(|h| match h.op {
-            "copy" | "readcopy" | "selection_capture" | "snip_capture" => false,
+            "copy" | "readcopy" | "selection_capture" | "snip_capture" | "snip_open"
+            | "snip_pin" => false,
             "compose_deliver" | "imagepaste" => !revoked,
             _ => true,
         })
@@ -1008,6 +1073,27 @@ mod tests {
         assert!(gate.valid(&marker.job));
         host.invalidate_captures();
         assert!(!gate.valid(&marker.job));
+    }
+
+    #[test]
+    fn ruang_recent_capture_requires_consent_epoch_and_same_display() {
+        let slot = uuid::Uuid::new_v4().to_string();
+        let raw = json!({"op":"snip_open","id":5,"display":2,"slot":slot,"marks":[[2,0,0,5,5,0]]});
+        assert!(Request::parse(&raw.to_string(), 0).is_some());
+        assert!(Host::default()
+            .request(&raw.to_string(), false, |_, _| false)
+            .is_none());
+        let mut host = Host::default();
+        let mut marker = host.request(&raw.to_string(), true, |_, _| false).unwrap();
+        assert!(marker.reads_clipboard());
+        marker.bind_display(1, |_| panic!("cross-display lookup"));
+        assert!(marker.job.display.is_none());
+        assert!(!host.accepts_reply(marker.job.start, &raw.to_string(), false));
+        host.invalidate_captures();
+        assert!(!host.worker.as_ref().unwrap().gate.valid(&marker.job));
+        let mut bad = raw.clone();
+        bad["marks"] = json!([[9, 0, 0, 9999, 9999, 8]]);
+        assert!(Request::parse(&bad.to_string(), 0).is_none());
     }
 
     #[test]

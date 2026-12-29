@@ -84,6 +84,7 @@ extension _RuangSession on _RemotePageState {
     _link = RuangLink(
       allowed: () => _room && _allowed,
       capabilities: () => _caps,
+      allowPins:()=>gFFI.ffiModel.pi.platformAdditions['ruang_pins_v1']==true,
       allowSnip: () => _room && _pcCapture && _clipboard &&
           gFFI.ffiModel.pi.platformAdditions['ruang_snip_png_v1']==true,
       allowStage: () => _room && _allowed && !_barPaused &&

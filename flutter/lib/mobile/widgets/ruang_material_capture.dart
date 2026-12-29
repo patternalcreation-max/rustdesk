@@ -72,6 +72,55 @@ class RuangCrop {
   }
 }
 
+/// Keep decoded private thumbnails out of Flutter's persistent ImageCache.
+class _PinThumb extends StatefulWidget {
+  const _PinThumb({required super.key, required this.pin});
+  final RuangPin pin;
+  @override
+  State<_PinThumb> createState() => _PinThumbState();
+}
+
+class _PinThumbState extends State<_PinThumb> {
+  ui.Image? frame;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(load());
+  }
+
+  Future<void> load() async {
+    try {
+      final codec =
+          await ui.instantiateImageCodec(base64Decode(widget.pin.thumb));
+      try {
+        if (codec.frameCount != 1) return;
+        final image = (await codec.getNextFrame()).image;
+        if (mounted) {
+          setState(() => frame = image);
+        } else {
+          image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    } catch (_) {/* Keep a generic preview icon. */}
+  }
+
+  @override
+  void dispose() {
+    frame?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+      width: 92,
+      height: 58,
+      child: frame == null
+          ? const Icon(Icons.image_outlined)
+          : _clipboardPicture(frame!));
+}
+
 class _CapturePanel extends StatefulWidget {
   const _CapturePanel(this.owner, this.frame, this.token);
   final RuangMaterials owner;
@@ -141,13 +190,25 @@ class _CapturePanelState extends State<_CapturePanel> {
   ui.Image? _native;
   List<_Mark> _marks = const [];
   bool _editing = false;
+  RuangPin? _pin;
+  Timer? _expire;
   @override
   void dispose() {
+    _expire?.cancel();
     _native?.dispose();
     super.dispose();
   }
 
-  Future<void> _hostPreview(Rect source) async {
+  void _expireStrip(List<RuangPin> pins) {
+    _expire?.cancel();
+    if (pins.isEmpty) return;
+    _expire = Timer(pins.last.until.difference(DateTime.now()), () {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _hostPreview(Rect source,
+      {bool save = false, RuangPin? open, List<_Mark>? marks}) async {
     final info = owner.cropDisplay?.call();
     final link = owner.clipboardLink;
     final image = widget.frame;
@@ -155,32 +216,58 @@ class _CapturePanelState extends State<_CapturePanel> {
       throw const FormatException();
     final crop = RuangCrop.physical(info.screen, source,
         Size(image.width.toDouble(), image.height.toDouble()));
-    if (crop == null) throw const FormatException();
+    if (open == null && crop == null) throw const FormatException();
     final epoch = link.epoch;
     bool live() =>
         _valid &&
         link.epoch == epoch &&
         link.canSnip &&
         owner.cropDisplay?.call() == info;
-    final result = await link.request('snip_capture', {
-      'display': info.display,
-      'x': crop.left.toInt(),
-      'y': crop.top.toInt(),
-      'w': crop.width.toInt(),
-      'h': crop.height.toInt()
-    });
+    final started = DateTime.now();
+    if (open != null &&
+        (!link.canPin ||
+            open.display != info.display ||
+            !started.isBefore(open.until))) throw const FormatException();
+    final result = open != null
+        ? await link.request('snip_open', {
+            'display': info.display,
+            'slot': open.slot,
+            if (marks != null) 'marks': marks.map((e) => e.wire).toList()
+          })
+        : await link.request(save ? 'snip_pin' : 'snip_capture', {
+            'display': info.display,
+            'x': crop!.left.toInt(),
+            'y': crop.top.toInt(),
+            'w': crop.width.toInt(),
+            'h': crop.height.toInt()
+          });
+    if (save) {
+      if (!live() ||
+          !link.canPin ||
+          result == null ||
+          !link.pins.add(info.display, result, started))
+        throw const FormatException();
+      _message = dockLabel('Original saved in PC memory for 3 minutes.',
+          'Gambar asli disimpan di memori PC selama 3 menit.');
+      return;
+    }
     if (!live() || result == null || result['kind'] != 'png')
       throw const FormatException();
     final png = await _readTicket(link, result, live);
     if (!live() || png == null) throw const FormatException();
     final preview = await _clipboardFrame(png);
     if (!live() ||
-        preview.width != crop.width ||
-        preview.height != crop.height) {
+        (open != null && !link.canPin) ||
+        preview.width != (open?.width ?? crop!.width) ||
+        preview.height != (open?.height ?? crop!.height)) {
       preview.dispose();
       throw const FormatException();
     }
+    _native?.dispose();
     _native = preview;
+    _pin = marks == null ? open : null;
+    _marks = const [];
+    _editing = false;
     _png = png;
   }
 
@@ -188,7 +275,8 @@ class _CapturePanelState extends State<_CapturePanel> {
   bool _busy = false;
   bool _drop = false;
 
-  Future<void> _act(String action, Rect source, {List<_Mark>? marks}) async {
+  Future<void> _act(String action, Rect source,
+      {List<_Mark>? marks, RuangPin? pin}) async {
     if (_busy || !_valid) {
       if (!_valid) owner._dismiss();
       return;
@@ -198,7 +286,17 @@ class _CapturePanelState extends State<_CapturePanel> {
       _message = null;
     });
     try {
-      if (marks != null) {
+      if (action == 'clear') {
+        final link = owner.clipboardLink!;
+        link.pins.clear();
+        if (await link.request('snip_clear') == null) {
+          _message = dockLabel('Cleared here. PC expiry is 3 minutes.',
+              'Dihapus di sini. Salinan PC kedaluwarsa dalam 3 menit.');
+        }
+      } else if (action == 'pin' || action == 'open' || action == 'render') {
+        await _hostPreview(source,
+            save: action == 'pin', open: pin, marks: marks);
+      } else if (marks != null) {
         final result =
             await RuangCrop._render(_native ?? widget.frame!, source, marks);
         if (_valid) {
@@ -277,6 +375,13 @@ class _CapturePanelState extends State<_CapturePanel> {
           close: owner._dismiss,
           wide: true);
     }
+    final link = owner.clipboardLink;
+    final display = owner.cropDisplay?.call()?.display;
+    final canPin = link != null && link.canPin && display != null;
+    final recent = canPin
+        ? link.pins.current(display, DateTime.now())
+        : const <RuangPin>[];
+    _expireStrip(recent);
     final pc = owner.stageImage != null && owner.canStageImage?.call() == true;
     final title = png == null
         ? dockLabel('Drag to crop', 'Seret untuk memotong')
@@ -332,6 +437,34 @@ class _CapturePanelState extends State<_CapturePanel> {
                 }),
         ),
         const SizedBox(height: 8),
+        if (png == null &&
+            recent.isNotEmpty &&
+            MediaQuery.sizeOf(context).height >= 365)
+          SizedBox(
+              height: 64,
+              child: Row(children: [
+                Expanded(
+                    child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: recent.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, index) {
+                          final item = recent[index];
+                          return Tooltip(
+                              message: '${item.width} × ${item.height}',
+                              child: InkWell(
+                                  onTap: _busy
+                                      ? null
+                                      : () => _act('open', source, pin: item),
+                                  child: _PinThumb(
+                                      key: ValueKey(item.slot), pin: item)));
+                        })),
+                IconButton(
+                    tooltip: dockLabel(
+                        'Clear saved snips', 'Hapus cuplikan tersimpan'),
+                    onPressed: _busy ? null : () => _act('clear', source),
+                    icon: const Icon(Icons.delete_sweep_outlined))
+              ])),
         if (_message != null) _notice(_message!),
         if (pc && png != null && png.length > RuangImagePaste.maxBytes)
           _notice(dockLabel('Choose a smaller crop for PC (8 MiB max).',
@@ -349,6 +482,7 @@ class _CapturePanelState extends State<_CapturePanel> {
                   onPressed: () => setState(() {
                     if (png != null) {
                       _png = null;
+                      _pin = null;
                       _marks = const [];
                       _native?.dispose();
                       _native = null;
@@ -361,6 +495,12 @@ class _CapturePanelState extends State<_CapturePanel> {
                       ? dockLabel('Edit', 'Ubah')
                       : dockLabel('Full screen', 'Seluruh layar')),
                 ),
+                if (png == null && canPin)
+                  OutlinedButton.icon(
+                      onPressed: () => _act('pin', source),
+                      icon: const Icon(Icons.push_pin_outlined, size: 18),
+                      label: Text(dockLabel(
+                          'Keep original · 3 min', 'Simpan asli · 3 mnt'))),
                 if (png == null && owner.cropDisplay?.call() != null)
                   OutlinedButton.icon(
                       onPressed: () => _act('host', source),
@@ -372,6 +512,15 @@ class _CapturePanelState extends State<_CapturePanel> {
                       onPressed: () => _act('preview', source),
                       child: Text(dockLabel('Preview', 'Pratinjau')))
                 else ...[
+                  if (_pin != null &&
+                      recent.contains(_pin) &&
+                      _marks.isNotEmpty &&
+                      _marks.length <= 12)
+                    TextButton(
+                        onPressed: () =>
+                            _act('render', source, pin: _pin, marks: _marks),
+                        child: Text(dockLabel(
+                            'Render marks on PC', 'Proses anotasi di PC'))),
                   TextButton.icon(
                       onPressed: () => setState(() {
                             _editing = true;

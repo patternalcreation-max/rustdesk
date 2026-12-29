@@ -19,7 +19,7 @@ import 'package:uuid/uuid.dart';
 
 import 'ruang_dock.dart' show dockLabel;
 import 'ruang_image_paste.dart' show RuangImagePaste;
-import 'ruang_link.dart' show RuangLink, RuangReply;
+import 'ruang_link.dart' show RuangLink, RuangReply, RuangPin;
 import 'ruang_pasteboard_stub.dart'
     if (dart.library.ffi) 'ruang_pasteboard.dart';
 

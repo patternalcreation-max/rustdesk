@@ -8,6 +8,29 @@ class _Mark {
   final _InkTool tool;
   final Color color;
   final Offset start, end;
+  List<int> get wire {
+    final c = _RuangSnipOverlayState.colors.indexOf(color);
+    if (tool == _InkTool.cover) {
+      final rect = Rect.fromPoints(start, end);
+      return [
+        tool.index,
+        rect.left.floor(),
+        rect.top.floor(),
+        rect.right.ceil(),
+        rect.bottom.ceil(),
+        0
+      ];
+    }
+    return [
+      tool.index,
+      start.dx.round(),
+      start.dy.round(),
+      end.dx.round(),
+      end.dy.round(),
+      c < 0 ? 0 : c
+    ];
+  }
+
   void paint(Canvas canvas, Size size) {
     final p = Paint()..color = color;
     final bounds = Rect.fromPoints(start, end);
