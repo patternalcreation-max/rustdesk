@@ -44,6 +44,20 @@ class RuangPresentationGuard {
     required bool success,
   }) =>
       !success && identical(installed, target) ? previous : installed;
+
+  void restoreIfNeeded({
+    required RuangPresentation? installed,
+    required RuangPresentation? previous,
+    required bool success,
+    required ValueChanged<RuangPresentation?> install,
+  }) {
+    final restored = restoreOnFailure(
+      installed: installed,
+      previous: previous,
+      success: success,
+    );
+    if (!identical(restored, installed)) install(restored);
+  }
 }
 
 /// Each selection owns a distinct instance, including A → B → A. This painter

@@ -313,10 +313,11 @@ extension _RuangBarSession on _RemotePageState {
       fallback.cancel();
       // A timeout or failed validation may clean up its own target. Never
       // overwrite a newer A -> B -> A target that was installed meanwhile.
-      images.ruangTarget = guard.restoreOnFailure(
+      guard.restoreIfNeeded(
         installed: images.ruangTarget,
         previous: previous,
         success: success,
+        install: (restored) => images.ruangTarget = restored,
       );
     }
   }

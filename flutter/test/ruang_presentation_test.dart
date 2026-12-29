@@ -134,8 +134,7 @@ void main() {
     state.display = 1;
     expect(guard.matches(state.target), isFalse);
     state.display = 0;
-    final tokenMismatch =
-        state.guard(target: target, app: app, token: 'app-b');
+    final tokenMismatch = state.guard(target: target, app: app, token: 'app-b');
     expect(tokenMismatch.matches(state.target), isFalse);
     final wrongToken = RuangPresentation(0, 'app-b', () {});
     expect(guard.matches(wrongToken), isFalse);
@@ -175,5 +174,29 @@ void main() {
       ),
       same(failed),
     );
+  });
+
+  test('stale cleanup leaves a newer target frame barrier intact', () {
+    final state = _PresentationState();
+    final app = Object();
+    final failed = RuangPresentation(0, 'app-a', () {});
+    final newer = RuangPresentation(0, 'app-b', () {});
+    final previous = RuangPresentation(0, 'previous', () {});
+    final guard = state.guard(target: failed, app: app);
+    var installs = 0;
+    var frameBarrierIntact = true;
+
+    guard.restoreIfNeeded(
+      installed: newer,
+      previous: previous,
+      success: false,
+      install: (_) {
+        installs++;
+        frameBarrierIntact = false;
+      },
+    );
+
+    expect(installs, 0);
+    expect(frameBarrierIntact, isTrue);
   });
 }
