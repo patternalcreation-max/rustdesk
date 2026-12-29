@@ -344,6 +344,10 @@ extension _RuangControls on _RemotePageState {
                                           l('Windows', 'Jendela'),
                                           RuangAction.apps,
                                           enabled: _link.supports(2)),
+                                      RuangActiveAppPinTile(
+                                          quickApps: _quick,
+                                          canUse: () => _link.supports(2),
+                                          label: l),
                                       tool(
                                           Icons.desktop_windows_rounded,
                                           l('Displays', 'Monitor'),

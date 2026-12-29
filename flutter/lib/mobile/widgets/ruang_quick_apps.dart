@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import 'ruang_navigation.dart' show RuangApp;
 
@@ -116,7 +117,9 @@ class RuangQuickApps extends ChangeNotifier {
   List<RuangApp> _apps = const [];
   List<RuangApp> get apps => _apps;
   late List<RuangAppSlot> _slots;
-  List<RuangAppSlot> get slots => List.unmodifiable(_slots);
+  List<RuangAppSlot>? _heldSlots;
+  List<RuangAppSlot> get slots =>
+      List.unmodifiable(_interacting && _heldSlots != null ? _heldSlots! : _slots);
   List<RuangAppSlot> get appSlots => slots;
 
   List<RuangApp> _latest = const [];
@@ -146,6 +149,32 @@ class RuangQuickApps extends ChangeNotifier {
   RuangApp? get pendingApp => _opening;
   String? get pending => _opening?.token;
   bool get busy => _opening != null;
+
+  /// The current foreground window, including one that is outside the four
+  /// visible shelf slots. The More/session-tools menu uses this to pin the
+  /// active app without depending on the shelf being able to display it.
+  RuangApp? get activeApp {
+    final token = _active;
+    if (token == null) return null;
+    return _firstWhereOrNull(_latest, (app) => app.token == token);
+  }
+
+  bool isPinned(RuangApp app) {
+    final current = _firstWhereOrNull(
+      _latest,
+      (item) => identical(item, app) || _appKey(item) == _appKey(app),
+    );
+    return current != null && _pins.any((pin) => pin.matches(current));
+  }
+
+  bool canTogglePin(RuangApp app) =>
+      !_disposed &&
+      _firstWhereOrNull(
+            _latest,
+            (item) => identical(item, app) || _appKey(item) == _appKey(app),
+          ) !=
+          null &&
+      (isPinned(app) || _pins.length < maxSlots);
 
   void populate(List<RuangApp> windows, String? front) {
     if (busy) return;
@@ -208,6 +237,11 @@ class RuangQuickApps extends ChangeNotifier {
   /// Keep positions fixed through the last pointer and any scroll momentum.
   void setInteracting(bool active) {
     if (_disposed || active == _interacting) return;
+    if (active) {
+      _heldSlots = List<RuangAppSlot>.from(_slots, growable: false);
+    } else {
+      _heldSlots = null;
+    }
     _interacting = active;
     if (active || busy || _collapsed) return;
     final current = _slotApps();
@@ -273,6 +307,7 @@ class RuangQuickApps extends ChangeNotifier {
     _revision++;
     _collapsed = true;
     _interacting = false;
+    _heldSlots = null;
     _apps = const [];
     notifyListeners();
   }
@@ -281,6 +316,7 @@ class RuangQuickApps extends ChangeNotifier {
     _collapsed = false;
     _revision++;
     _interacting = false;
+    _heldSlots = null;
     _apps = _latest = const [];
     _slots = List<RuangAppSlot>.generate(
       maxSlots,
@@ -333,6 +369,50 @@ class RuangQuickApps extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// The active-app pin control shared by the session-tools More menu. It
+/// listens to [quickApps] so the title and icon change immediately after a
+/// persisted pin toggle.
+class RuangActiveAppPinTile extends StatelessWidget {
+  const RuangActiveAppPinTile({
+    super.key,
+    required this.quickApps,
+    required this.canUse,
+    required this.label,
+  });
+
+  final RuangQuickApps quickApps;
+  final bool Function() canUse;
+  final String Function(String english, String indonesian) label;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: quickApps,
+        builder: (context, _) {
+          final app = quickApps.activeApp;
+          final pinned = app != null && quickApps.isPinned(app);
+          final enabled = app != null &&
+              canUse() &&
+              !quickApps.busy &&
+              quickApps.canTogglePin(app);
+          return ListTile(
+            key: const ValueKey('ruang-more-active-pin'),
+            enabled: enabled,
+            leading: Icon(pinned
+                ? Icons.push_pin_rounded
+                : Icons.push_pin_outlined),
+            title: Text(label(
+                pinned ? 'Unpin active app' : 'Pin active app',
+                pinned
+                    ? 'Lepas sematan aplikasi aktif'
+                    : 'Sematkan aplikasi aktif')),
+            subtitle: Text(
+                app?.label ?? label('No active app', 'Tidak ada aplikasi aktif')),
+            onTap: !enabled ? null : () => quickApps.togglePin(app),
+          );
+        },
+      );
 }
 
 T? _firstWhereOrNull<T>(Iterable<T> items, bool Function(T item) test) {

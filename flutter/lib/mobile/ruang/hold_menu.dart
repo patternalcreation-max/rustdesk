@@ -5,6 +5,37 @@ import 'package:flutter/material.dart';
 
 import '../widgets/ruang_edge.dart' show RuangAction;
 
+/// Keeps the radial menu's 44 logical pixel wedges inside the overlay's safe
+/// bounds. The menu uses an 88 pixel center radius, so its center needs one
+/// additional half-wedge (22 pixels) of clearance on every side.
+Offset ruangClampHoldMenuOrigin(
+  Offset origin,
+  Size overlaySize, {
+  EdgeInsets safePadding = EdgeInsets.zero,
+  double radius = 88,
+  double wedgeSize = 44,
+}) {
+  final clearance = radius + wedgeSize / 2;
+
+  double clampAxis(double value, double min, double max) {
+    if (max < min) return (min + max) / 2;
+    return value.clamp(min, max).toDouble();
+  }
+
+  return Offset(
+    clampAxis(
+      origin.dx,
+      safePadding.left + clearance,
+      overlaySize.width - safePadding.right - clearance,
+    ),
+    clampAxis(
+      origin.dy,
+      safePadding.top + clearance,
+      overlaySize.height - safePadding.bottom - clearance,
+    ),
+  );
+}
+
 /// An action available from a capsule hold. The caller is responsible for
 /// filtering this list against the current host capabilities.
 class RuangHoldMenuEntry {
@@ -77,6 +108,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   int? _pointer;
   Offset? _origin;
   Offset? _menuOrigin;
+  Offset? _menuCenter;
   bool _open = false;
   bool _moved = false;
   OverlayEntry? _overlay;
@@ -95,6 +127,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
     _pointer = null;
     _origin = null;
     _menuOrigin = null;
+    _menuCenter = null;
     _moved = false;
   }
 
@@ -113,6 +146,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
         builder: (_) => _RuangRadialMenu(
           entries: widget.entries,
           origin: _menuOrigin!,
+          onCenterResolved: (center) => _menuCenter = center,
           onOverlayPointerUp: (position) {
             if (_menuOrigin == null) return;
             if (_pointer != null) {
@@ -123,7 +157,8 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
               }
               return;
             }
-            final distance = (position - _menuOrigin!).distance;
+            final distance =
+                (position - (_menuCenter ?? _menuOrigin!)).distance;
             if (distance < 66 || distance > 116) {
               _close();
               widget.onDismiss();
@@ -197,6 +232,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
     _pointer = null;
     _origin = null;
     _menuOrigin = null;
+    _menuCenter = null;
     _moved = false;
   }
 
@@ -223,6 +259,7 @@ class _RuangRadialMenu extends StatelessWidget {
   const _RuangRadialMenu({
     required this.entries,
     required this.origin,
+    required this.onCenterResolved,
     required this.onOverlayPointerUp,
     required this.onSelect,
     required this.onDismiss,
@@ -230,6 +267,7 @@ class _RuangRadialMenu extends StatelessWidget {
 
   final List<RuangHoldMenuEntry> entries;
   final Offset origin;
+  final ValueChanged<Offset> onCenterResolved;
   final ValueChanged<Offset> onOverlayPointerUp;
   final ValueChanged<RuangHoldMenuEntry> onSelect;
   final VoidCallback onDismiss;
@@ -237,7 +275,13 @@ class _RuangRadialMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final count = entries.length;
-    final radius = 88.0;
+    const radius = 88.0;
+    final center = ruangClampHoldMenuOrigin(
+      origin,
+      MediaQuery.sizeOf(context),
+      safePadding: MediaQuery.paddingOf(context),
+    );
+    onCenterResolved(center);
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerUp: (event) => onOverlayPointerUp(event.position),
@@ -245,8 +289,8 @@ class _RuangRadialMenu extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           Positioned(
-            left: origin.dx - 33,
-            top: origin.dy - 33,
+            left: center.dx - 33,
+            top: center.dy - 33,
             width: 66,
             height: 66,
             child: Semantics(
@@ -264,7 +308,7 @@ class _RuangRadialMenu extends StatelessWidget {
             ),
           ),
           for (var index = 0; index < count; index++)
-            _wedge(context, entries[index], index, count, radius),
+            _wedge(context, entries[index], index, count, radius, center),
         ],
       ),
     );
@@ -276,11 +320,12 @@ class _RuangRadialMenu extends StatelessWidget {
     int index,
     int count,
     double radius,
+    Offset centerOrigin,
   ) {
     final angle = -math.pi / 2 + (index + .5) * 2 * math.pi / count;
     final center = Offset(
-      origin.dx + math.cos(angle) * radius,
-      origin.dy + math.sin(angle) * radius,
+      centerOrigin.dx + math.cos(angle) * radius,
+      centerOrigin.dy + math.sin(angle) * radius,
     );
     final foreground = Theme.of(context).colorScheme.onSurface;
     return Positioned(

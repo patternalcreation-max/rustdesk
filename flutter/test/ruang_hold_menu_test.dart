@@ -133,6 +133,23 @@ void main() {
         ['copy-pc', 'keyboard', 'compose', 'more']);
   });
 
+  test('edge origins clamp the menu center with wedge clearance and safe bounds',
+      () {
+    const size = Size(834, 700);
+    final top = ruangClampHoldMenuOrigin(const Offset(417, 0), size);
+    final bottom = ruangClampHoldMenuOrigin(const Offset(417, 700), size);
+    expect(top, const Offset(417, 110));
+    expect(bottom, const Offset(417, 590));
+
+    final safe = ruangClampHoldMenuOrigin(
+      const Offset(10, 10),
+      size,
+      safePadding: const EdgeInsets.only(top: 24, bottom: 18),
+    );
+    expect(safe.dx, 110);
+    expect(safe.dy, 134);
+  });
+
   testWidgets('empty-body hold does not claim canvas long press or docking drag',
       (t) async {
     var canvasLongPress = 0, dock = 0;

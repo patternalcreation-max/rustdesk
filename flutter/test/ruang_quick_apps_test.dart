@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_navigation.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_quick_apps.dart';
 import 'dart:convert';
@@ -196,6 +197,55 @@ void main() {
     bar.dispose();
   });
 
+  test('active app pin toggle persists the identity used by More', () {
+    var saved = <RuangAppPin>[];
+    final bar = RuangQuickApps(
+      onPinsChanged: (pins) => saved = pins,
+    );
+    bar.populate([a, b, c], 'b');
+    final active = bar.activeApp;
+    expect(active, same(b));
+    expect(bar.isPinned(active!), isFalse);
+    expect(bar.canTogglePin(active), isTrue);
+
+    expect(bar.togglePin(active), isTrue);
+    expect(saved.map((pin) => pin.identityKey), ['b']);
+    expect(bar.isPinned(active), isTrue);
+
+    expect(bar.togglePin(active), isTrue);
+    expect(saved, isEmpty);
+    expect(bar.isPinned(active), isFalse);
+    bar.dispose();
+  });
+
+  testWidgets('More active-app pin tile toggles its dynamic state and storage',
+      (tester) async {
+    var saved = <RuangAppPin>[];
+    final bar = RuangQuickApps(onPinsChanged: (pins) => saved = pins);
+    bar.populate([a, b, c], 'b');
+    await tester.pumpWidget(MaterialApp(
+      home: Material(
+        child: RuangActiveAppPinTile(
+          quickApps: bar,
+          canUse: () => true,
+          label: (english, _) => english,
+        ),
+      ),
+    ));
+    expect(find.text('Pin active app'), findsOneWidget);
+    expect(find.byIcon(Icons.push_pin_outlined), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ruang-more-active-pin')));
+    await tester.pump();
+    expect(saved.map((pin) => pin.identityKey), ['b']);
+    expect(find.text('Unpin active app'), findsOneWidget);
+    expect(find.byIcon(Icons.push_pin_rounded), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ruang-more-active-pin')));
+    await tester.pump();
+    expect(saved, isEmpty);
+    expect(find.text('Pin active app'), findsOneWidget);
+    bar.dispose();
+  });
+
   test('Unchanged refreshes retain tile identity and revision guards', () {
     final bar = RuangQuickApps();
     final start = bar.revision;
@@ -224,6 +274,18 @@ void main() {
     expect(bar.apps, [a, c, b]);
     bar.dispose();
     bar.setInteracting(false);
+  });
+
+  test('Interaction also freezes rendered slots until release', () {
+    final bar = RuangQuickApps();
+    bar.populate([a, b, c], 'a');
+    bar.setInteracting(true);
+    bar.populate([c, a, b], 'c');
+    expect(bar.slots.map((slot) => slot.app?.token), ['a', 'b', 'c', isNull]);
+
+    bar.setInteracting(false);
+    expect(bar.slots.map((slot) => slot.app?.token), ['c', 'a', 'b', isNull]);
+    bar.dispose();
   });
 
   test('Collapse hides slots without retaining stale tap targets', () {
