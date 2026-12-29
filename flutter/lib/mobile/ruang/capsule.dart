@@ -146,6 +146,7 @@ class _LivingState extends State<RuangLivingCapsule> {
     final v = d.primaryVelocity ?? 0;
     if (v.abs() < 130 || widget.apps.isEmpty) return;
     final i = widget.apps.indexWhere((a) => a.token == widget.active);
+    if (i < 0) return;
     widget.onPick(widget.apps[(i + (v < 0 ? 1 : -1)) % widget.apps.length]);
   }
 

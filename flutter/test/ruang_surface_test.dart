@@ -691,4 +691,37 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('reading pill remains safe when active app is outside visible apps',
+      (t) async {
+    var picks = 0;
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: Center(
+          child: RuangLivingCapsule(
+            apps: const [
+              RuangApp(token: 'a', label: 'Codex', display: 0),
+              RuangApp(token: 'b', label: 'Browser', display: 0),
+            ],
+            active: 'outside-visible-slots',
+            keyboard: false,
+            idle: const Duration(milliseconds: 1),
+            onPick: (_) => picks++,
+            onAction: (_) {},
+            onChord: (_) {},
+            onCompose: () {},
+            onControls: () {},
+            onCaret: (_, __, ___) {},
+            onDock: (_) {},
+            onTop: false,
+          ),
+        ),
+      ),
+    ));
+    await t.pump(const Duration(milliseconds: 2));
+    await t.fling(find.byKey(const Key('ruang-pill')), const Offset(-180, 0),
+        1000);
+    expect(t.takeException(), isNull);
+    expect(picks, 0);
+  });
+
 }
