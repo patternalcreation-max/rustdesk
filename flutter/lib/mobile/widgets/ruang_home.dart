@@ -433,4 +433,3 @@ class RuangIdField extends StatelessWidget {
     );
   }
 }
-
