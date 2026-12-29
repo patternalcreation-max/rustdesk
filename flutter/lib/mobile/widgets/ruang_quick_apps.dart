@@ -150,9 +150,13 @@ class RuangQuickApps extends ChangeNotifier {
   void populate(List<RuangApp> windows, String? front) {
     if (busy) return;
     _collapsed = false;
+    final previous = <String, RuangApp>{
+      for (final app in _latest) _appKey(app): app,
+    };
     final fresh = <String, RuangApp>{};
     for (final app in windows) {
-      fresh[_appKey(app)] = app;
+      final old = previous[_appKey(app)];
+      fresh[_appKey(app)] = old != null && _sameApp(old, app) ? old : app;
     }
     _latest = List.unmodifiable(fresh.values);
     _active = _latest.any((app) => app.token == front) ? front : null;
@@ -228,6 +232,7 @@ class RuangQuickApps extends ChangeNotifier {
     if (!identical(_opening, app)) return;
     _opening = null;
     if (success) _active = app.token;
+    if (!_interacting && !_collapsed) _apps = _slotApps();
     _revision++;
     notifyListeners();
   }
@@ -292,13 +297,18 @@ class RuangQuickApps extends ChangeNotifier {
 
   static List<RuangAppPin> _capPins(Iterable<RuangAppPin> source) {
     final result = <RuangAppPin>[];
-    final keys = <String>{};
     for (final pin in source) {
-      if (keys.add(pin.identityKey)) result.add(pin);
+      if (!result.any((old) => _samePin(old, pin))) result.add(pin);
       if (result.length == maxSlots) break;
     }
     return result;
   }
+
+  bool _sameApp(RuangApp old, RuangApp next) =>
+      old.token == next.token &&
+      old.display == next.display &&
+      old.label == next.label &&
+      old.minimized == next.minimized;
 
   @override
   void dispose() {
@@ -316,9 +326,20 @@ T? _firstWhereOrNull<T>(Iterable<T> items, bool Function(T item) test) {
 
 extension on RuangAppPin {
   bool matches(RuangApp app) {
-    if (windowId != null && app.windowId != null) {
-      return windowId == app.windowId;
+    if (windowId != null && app.windowId != null && windowId == app.windowId) {
+      return true;
     }
     return token != null && token == app.token;
   }
+}
+
+bool _samePin(RuangAppPin first, RuangAppPin second) {
+  if (first.windowId != null &&
+      second.windowId != null &&
+      first.windowId == second.windowId) {
+    return true;
+  }
+  return first.token != null &&
+      second.token != null &&
+      first.token == second.token;
 }

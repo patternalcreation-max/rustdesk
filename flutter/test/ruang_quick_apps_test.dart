@@ -111,6 +111,34 @@ void main() {
     bar.dispose();
   });
 
+  test('Window ID miss falls back to the persisted token', () {
+    final bar = RuangQuickApps(pins: const [
+      RuangAppPin(windowId: 'old-window', token: 'stable-token'),
+    ]);
+    const refreshed = RuangApp(
+      token: 'stable-token',
+      windowId: 'new-window',
+      label: 'Chrome 1',
+      display: 0,
+    );
+    bar.populate([refreshed], refreshed.token);
+    expect(bar.slots.first.app, same(refreshed));
+    bar.dispose();
+  });
+
+  test('Pin records with the same window or fallback token occupy one slot', () {
+    final bar = RuangQuickApps(pins: const [
+      RuangAppPin(windowId: 'stable', token: 'a'),
+      RuangAppPin(token: 'a'),
+      RuangAppPin(windowId: 'other', token: 'b'),
+      RuangAppPin(windowId: 'other', token: 'b-new'),
+    ]);
+    expect(bar.pins.map((pin) => pin.identityKey), ['stable', 'other']);
+    bar.populate([a, b], 'a');
+    expect(bar.slots.map((slot) => slot.app?.token), ['a', 'b', isNull, isNull]);
+    bar.dispose();
+  });
+
   test('Pin changes persist and toggling a fifth app cannot exceed four pins',
       () {
     var saved = <RuangAppPin>[];
@@ -135,6 +163,139 @@ void main() {
     bar.togglePin(a);
     expect(saved.map((pin) => pin.identityKey), ['b', 'c', 'd']);
     expect(bar.pins.map((pin) => pin.identityKey), ['b', 'c', 'd']);
+    bar.togglePin(a);
+    expect(saved.map((pin) => pin.identityKey), ['b', 'c', 'd', 'a']);
+    bar.dispose();
+  });
+
+  test('Unchanged refreshes retain tile identity and revision guards', () {
+    final bar = RuangQuickApps();
+    final start = bar.revision;
+    bar.populate([a, b, c], 'a');
+    final held = bar.apps;
+    expect(bar.revision, start + 1);
+    bar.populate([a, b, c], 'a');
+    expect(bar.apps[0], same(held[0]));
+    expect(bar.begin(held[0]), isTrue);
+    expect(bar.pendingApp, same(held[0]));
+    bar.complete(held[0], false);
+    expect(bar.pendingApp, isNull);
+    bar.dispose();
+  });
+
+  test('Interaction keeps the held list until release after a refresh', () {
+    final bar = RuangQuickApps();
+    bar.populate([a, b, c], 'a');
+    final held = bar.apps;
+    bar.setInteracting(true);
+    bar.populate([a, c, b], 'b');
+    expect(bar.apps, same(held));
+    expect(bar.begin(a), isTrue);
+    bar.complete(a, true);
+    bar.setInteracting(false);
+    expect(bar.apps, [a, c, b]);
+    bar.dispose();
+    bar.setInteracting(false);
+  });
+
+  test('Collapse hides slots without retaining stale tap targets', () {
+    final bar = RuangQuickApps();
+    bar.populate([a, b, c], 'c');
+    bar.foreground('b');
+    bar.collapse();
+    expect(bar.apps, isEmpty);
+    expect(bar.begin(b), isFalse);
+    expect(bar.matches('a', 0, RegExp('Codex')), isTrue);
+    expect(bar.matches('a', 1, RegExp('Codex')), isFalse);
+    bar.populate([a, b, c], 'b');
+    expect(bar.apps, [a, b, c]);
+    bar.clear();
+    expect(bar.matches('a', 0, RegExp('Codex')), isFalse);
+    bar.dispose();
+  });
+
+  test('Held tiles reject replacements with the same label', () {
+    final bar = RuangQuickApps();
+    const next = RuangApp(token: 'new', label: 'Chrome 1', display: 0);
+    bar.populate([a, b, c], 'a');
+    bar.setInteracting(true);
+    const unchanged = RuangApp(token: 'a', label: 'Codex 1', display: 0);
+    bar.populate([unchanged, next, c], 'new');
+    expect(bar.apps, [a, b, c]);
+    expect(bar.begin(b), isFalse);
+    expect(bar.begin(next), isFalse);
+    expect(bar.begin(a), isTrue);
+    bar.setInteracting(false);
+    bar.complete(a, true);
+    expect(bar.apps, [a, next, c]);
+    expect(bar.begin(b), isFalse);
+    bar.dispose();
+  });
+
+  test('Rotating tokens preserve host order and invalidate held targets', () {
+    final bar = RuangQuickApps();
+    const first = RuangApp(
+      token: 'c1', windowId: 'stable', label: 'Chrome 1', display: 0,
+    );
+    const refreshed = RuangApp(
+      token: 'c2', windowId: 'stable', label: 'Chrome 1', display: 0,
+      minimized: true,
+    );
+    bar.populate([a, first, c], first.token);
+    bar.setInteracting(true);
+    bar.populate([a, c, refreshed], null);
+    expect(bar.begin(first), isFalse);
+    expect(bar.begin(refreshed), isFalse);
+    bar.setInteracting(false);
+    expect(bar.apps, [a, c, refreshed]);
+    expect(bar.begin(first), isFalse);
+    expect(bar.begin(refreshed), isTrue);
+    expect(bar.pending, 'c2');
+    bar.dispose();
+  });
+
+  test('Revision guards asynchronous reads independently of touch state', () {
+    final bar = RuangQuickApps();
+    final start = bar.revision;
+    bar.populate([a, b], 'a');
+    expect(bar.revision, start + 1);
+    bar.setInteracting(true);
+    bar.foreground('b');
+    bar.foreground('b');
+    bar.setInteracting(false);
+    expect(bar.revision, start + 2);
+    expect(bar.begin(a), isTrue);
+    expect(bar.revision, start + 3);
+    bar.populate([b], 'b');
+    bar.complete(b, true);
+    expect(bar.revision, start + 3);
+    bar.complete(a, true);
+    expect(bar.revision, start + 4);
+    bar.setInteracting(true);
+    bar.clear();
+    expect(bar.revision, start + 5);
+    bar.populate([a, b], 'b');
+    expect(bar.apps, [a, b]);
+    bar.dispose();
+  });
+
+  test('Stale completion cannot clear a fresh selection after reconnect', () {
+    final bar = RuangQuickApps();
+    bar.populate([a, b], 'b');
+    expect(bar.begin(a), isTrue);
+    bar.populate([b], 'b');
+    expect(bar.pending, 'a');
+    bar.clear();
+    expect(bar.apps, isEmpty);
+    final fresh = RuangApp(token: 'a', label: 'Codex 1', display: 0);
+    bar.populate([fresh, b], 'b');
+    expect(bar.begin(fresh), isTrue);
+    bar.complete(a, true);
+    expect(bar.pending, 'a');
+    expect(bar.active, 'b');
+    bar.complete(fresh, true);
+    expect(bar.active, 'a');
+    expect(bar.pending, isNull);
     bar.dispose();
   });
 
