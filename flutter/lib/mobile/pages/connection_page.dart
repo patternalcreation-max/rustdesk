@@ -88,21 +88,22 @@ class _ConnectionPageState extends State<ConnectionPage> {
       final language = lang.isEmpty || lang == 'default'
           ? WidgetsBinding.instance.platformDispatcher.locale.languageCode
           : lang;
-      return RuangConnection(
-        controller: _idController,
-        onConnect: onConnect,
-        title: language == 'id'
-            ? 'Koneksi baru'
-            : language == 'en'
-                ? 'New connection'
-                : translate('Connection'),
-        connectLabel: translate('Connect'),
-        field: _buildAutocomplete(language: language),
-        peersTitle: Consumer<PeerTabModel>(
-          builder: (_, model, __) => Text(model.tabTooltip(model.currentTab)),
+      return Consumer<PeerTabModel>(
+        builder: (_, model, __) => RuangConnection(
+          controller: _idController,
+          onConnect: onConnect,
+          peersEmpty: model.currentTabCachedPeers.isEmpty,
+          title: language == 'id'
+              ? 'Koneksi baru'
+              : language == 'en'
+                  ? 'New connection'
+                  : translate('Connection'),
+          connectLabel: translate('Connect'),
+          field: _buildAutocomplete(language: language),
+          peersTitle: Text(model.tabTooltip(model.currentTab)),
+          // Keep the original scale for the shared fixed-height peer tiles.
+          peers: MediaQuery.withNoTextScaling(child: const PeerTabPage()),
         ),
-        // Keep the original scale for the shared fixed-height peer tiles.
-        peers: MediaQuery.withNoTextScaling(child: const PeerTabPage()),
       );
     }
     return CustomScrollView(

@@ -97,6 +97,7 @@ class RuangConnection extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onConnect,
+    required this.peersEmpty,
     required this.field,
     required this.title,
     required this.connectLabel,
@@ -106,6 +107,7 @@ class RuangConnection extends StatelessWidget {
 
   final TextEditingController controller;
   final VoidCallback onConnect;
+  final bool peersEmpty;
   final Widget field;
   final String title;
   final String connectLabel;
@@ -167,6 +169,7 @@ class RuangConnection extends StatelessWidget {
                         ValueListenableBuilder<TextEditingValue>(
                           valueListenable: controller,
                           builder: (context, value, child) => FilledButton(
+                            key: const ValueKey('ruang-connect-button'),
                             style: FilledButton.styleFrom(
                               minimumSize: const Size(0, 56),
                               padding: const EdgeInsets.symmetric(
@@ -211,6 +214,52 @@ class RuangConnection extends StatelessWidget {
           ),
         );
 
+        final emptyCard = Semantics(
+          container: true,
+          child: Container(
+            key: const ValueKey('ruang-empty-card'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: _surface(dark),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: dark ? Colors.white12 : const Color(0x1A102E32),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'Belum ada sesi tersimpan',
+                    key: const ValueKey('ruang-empty-title'),
+                    style: TextStyle(
+                      fontSize: 20,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      color: ink,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Masukkan ID atau alamat IP di atas untuk memulai.',
+                  key: const ValueKey('ruang-empty-hint'),
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.35,
+                    color: dark
+                        ? const Color(0xFFB9CCCA)
+                        : const Color(0xFF596B6A),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+
         final library = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -222,7 +271,8 @@ class RuangConnection extends StatelessWidget {
                 header: true,
                 child: DefaultTextStyle(
                   style: TextStyle(
-                    fontFamily:Theme.of(context).textTheme.bodyMedium?.fontFamily,
+                    fontFamily:
+                        Theme.of(context).textTheme.bodyMedium?.fontFamily,
                     fontSize: 24,
                     height: 1.18,
                     letterSpacing: -.6,
@@ -234,7 +284,17 @@ class RuangConnection extends StatelessWidget {
               ))
             ]),
             const SizedBox(height: 16),
-            Expanded(child: peers),
+            if (peersEmpty) ...[
+              emptyCard,
+              // Keep the peer loader alive while the compact state is shown.
+              // A finite offstage height also keeps PeerTabPage's Expanded
+              // child out of an unbounded Column.
+              Offstage(
+                offstage: true,
+                child: SizedBox(height: 1, child: peers),
+              ),
+            ] else
+              Expanded(child: peers),
           ],
         );
 
@@ -255,10 +315,12 @@ class RuangConnection extends StatelessWidget {
                 child: SingleChildScrollView(
                   primary: false,
                   padding: const EdgeInsets.only(top: 12),
-                  child: SizedBox(
-                    height: math.max(340.0, size.maxHeight - 12),
-                    child: library,
-                  ),
+                  child: peersEmpty
+                      ? library
+                      : SizedBox(
+                          height: math.max(340.0, size.maxHeight - 12),
+                          child: library,
+                        ),
                 ),
               ),
             ],
@@ -272,14 +334,16 @@ class RuangConnection extends StatelessWidget {
             SliverToBoxAdapter(child: SizedBox(height: compact ? 22 : 32)),
             SliverLayoutBuilder(
               builder: (context, constraints) => SliverToBoxAdapter(
-                child: SizedBox(
-                  height: math.max(
-                    340.0,
-                    constraints.viewportMainAxisExtent -
-                        constraints.precedingScrollExtent,
-                  ),
-                  child: library,
-                ),
+                child: peersEmpty
+                    ? library
+                    : SizedBox(
+                        height: math.max(
+                          340.0,
+                          constraints.viewportMainAxisExtent -
+                              constraints.precedingScrollExtent,
+                        ),
+                        child: library,
+                      ),
               ),
             ),
           ],

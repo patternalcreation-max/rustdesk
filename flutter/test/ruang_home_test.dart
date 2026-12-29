@@ -22,7 +22,11 @@ void main() {
     focus.dispose();
   });
 
-  Widget home({double scale = 1, bool dark = false}) {
+  Widget home({
+    double scale = 1,
+    bool dark = false,
+    bool peersEmpty = false,
+  }) {
     void submit() => submitted.add(controller.text);
     return MaterialApp(
       theme: dark ? ThemeData.dark() : ThemeData.light(),
@@ -36,6 +40,7 @@ void main() {
             child: RuangConnection(
               controller: controller,
               onConnect: submit,
+              peersEmpty: peersEmpty,
               title: 'Koneksi baru',
               connectLabel: 'Sambungkan',
               field: RuangIdField(
@@ -121,6 +126,66 @@ void main() {
         isNull);
     await tester.tap(find.byTooltip('Pengaturan'));
     expect(settingsOpened, isTrue);
+  });
+
+  testWidgets('empty library shows a compact setup card and connect action',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(home(peersEmpty: true));
+
+    expect(find.byKey(const ValueKey('ruang-empty-card')), findsOneWidget);
+    expect(find.text('Belum ada sesi tersimpan'), findsOneWidget);
+    expect(find.text('Masukkan ID atau alamat IP di atas untuk memulai.'),
+        findsOneWidget);
+    expect(find.text('Sesi terkini'), findsOneWidget);
+    expect(find.byType(FilledButton), findsOneWidget);
+
+    final library =
+        tester.getRect(find.byKey(const ValueKey('ruang-empty-card')));
+    expect(library.height, lessThan(340));
+    await tester.enterText(find.byType(TextField), '123456789');
+    await tester.pump();
+    await tester.tap(find.text('Sambungkan'));
+    expect(submitted, ['123 456 789']);
+  });
+
+  testWidgets('empty library remains reachable with large text in portrait',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 346));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(home(scale: 2, peersEmpty: true));
+
+    final scrollable = find
+        .descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('ruang-empty-card')),
+      72,
+      scrollable: scrollable,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Belum ada sesi tersimpan').hitTestable(), findsOneWidget);
+    expect(find.text('Masukkan ID atau alamat IP di atas untuk memulai.'),
+        findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('empty library collapses on a narrow landscape surface',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(700, 420));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(home(peersEmpty: true));
+
+    expect(find.byKey(const ValueKey('ruang-empty-card')), findsOneWidget);
+    expect(
+        tester.getSize(find.byKey(const ValueKey('ruang-empty-card'))).height,
+        lessThan(340));
+    expect(find.byType(FilledButton), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
