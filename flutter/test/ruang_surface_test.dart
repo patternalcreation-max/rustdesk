@@ -319,6 +319,10 @@ void main() {
     await t.binding.setSurfaceSize(const Size(834, 700));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(scene(false));
+    final live = t.widget<InkWell>(find.byKey(const Key('ruang-live')));
+    expect(
+        live.overlayColor?.resolve(<WidgetState>{WidgetState.pressed}),
+        isNot(Colors.transparent));
     await t.tap(find.byKey(const Key('ruang-live')));
     expect(opened, 1);
     final send = find.text('Hold to send');

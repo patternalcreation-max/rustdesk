@@ -308,10 +308,17 @@ class RuangNativeBridge {
 
 class RuangGlass extends StatelessWidget {
   const RuangGlass(
-      {super.key, required this.child, this.style = 'auto', this.radius = 26});
+      {super.key,
+      required this.child,
+      this.style = 'auto',
+      this.radius = 26,
+      this.opacity = .88,
+      this.blur = 15});
   final Widget child;
   final String style;
   final double radius;
+  final double opacity;
+  final double blur;
   @override
   Widget build(BuildContext context) {
     final light = style == 'light' ||
@@ -333,7 +340,7 @@ class RuangGlass extends StatelessWidget {
                 .apply(bodyColor: ink, displayColor: ink),
             disabledColor: ink.withOpacity(.54)),
         child: Material(
-            color: surface.withOpacity(solid ? 1 : .88),
+            color: surface.withOpacity(solid ? 1 : opacity),
             child: IconTheme(
                 data: IconThemeData(color: ink, size: 21),
                 child: DefaultTextStyle(
@@ -361,7 +368,7 @@ class RuangGlass extends StatelessWidget {
                 child: solid
                     ? body
                     : BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+                        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
                         child: body))));
   }
 }

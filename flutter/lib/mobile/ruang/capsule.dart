@@ -18,6 +18,17 @@ Widget _button(String tip, IconData icon, VoidCallback? pressed,
         child: InkWell(
             key: key,
             customBorder: const CircleBorder(),
+            overlayColor: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.pressed)) {
+                return const Color(0x5521c7b4);
+              }
+              if (states.contains(WidgetState.hovered) ||
+                  states.contains(WidgetState.focused)) {
+                return const Color(0x2421c7b4);
+              }
+              return Colors.transparent;
+            }),
+            splashFactory: NoSplash.splashFactory,
             onTap: pressed,
             onLongPress: hold,
             child: SizedBox.square(
@@ -211,6 +222,8 @@ class _LivingState extends State<RuangLivingCapsule> {
                                           ]))))))
                   : RuangGlass(
                       style: w.style,
+                      opacity: .80,
+                      blur: 10,
                       child: Padding(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 4),

@@ -762,6 +762,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _bottomWidget() {
     if (_showGestureHelp) return getGestureHelp();
+    // Ruang renders its own capsule inside the viewport. Keep the legacy
+    // iOS dock out of the tree while that capsule is active.
+    if (_room) return const SizedBox.shrink();
     if (!_showBar.value || gFFI.ffiModel.pi.displays.isEmpty) return Offstage();
     if (isIOS) return _iosDock();
     if (!_showRuangKeys) return getBottomAppBar();
@@ -850,22 +853,28 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       }
                     });
                   }),
-          bottomNavigationBar: hidden ? null : Obx(() => Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  gFFI.ffiModel.pi.isSet.isTrue &&
-                          gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : () {
-                          gFFI.ffiModel.tryShowAndroidActionsOverlay();
-                          return Offstage();
-                        }(),
-                  _bottomWidget(),
-                  gFFI.ffiModel.pi.isSet.isFalse
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : Offstage(),
-                ],
-              )),
+          bottomNavigationBar: ValueListenableBuilder<bool>(
+              valueListenable: _showBar,
+              builder: (context, visible, _) {
+                final hidden = isIOS && !visible && !_showGestureHelp;
+                if (hidden) return const SizedBox.shrink();
+                return Obx(() => Stack(
+                      alignment: Alignment.bottomCenter,
+                      children: [
+                        gFFI.ffiModel.pi.isSet.isTrue &&
+                                gFFI.ffiModel.waitForFirstImage.isTrue
+                            ? emptyOverlay(MyTheme.canvasColor)
+                            : () {
+                                gFFI.ffiModel.tryShowAndroidActionsOverlay();
+                                return Offstage();
+                              }(),
+                        _bottomWidget(),
+                        gFFI.ffiModel.pi.isSet.isFalse
+                            ? emptyOverlay(MyTheme.canvasColor)
+                            : Offstage(),
+                      ],
+                    ));
+              }),
           body: _withRoom(Obx(
             () => getRawPointerAndKeyBody(Overlay(
               initialEntries: [

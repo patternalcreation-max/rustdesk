@@ -207,18 +207,22 @@ extension _RuangBarSession on _RemotePageState {
     });
     final previous = images.ruangTarget;
     images.ruangTarget = target;
-    final refresh = Timer(const Duration(milliseconds: 160), () {
+    void refresh() {
       if (valid() && images.ruangTarget == target && !done.isCompleted) {
         sessionRefreshVideo(gFFI.sessionId, gFFI.ffiModel.pi);
       }
-    });
+    }
+    // Ask for the first frame on the next Flutter frame. Keep the delayed
+    // request as a safety net for hosts that acknowledge the switch late.
+    WidgetsBinding.instance.addPostFrameCallback((_) => refresh());
+    final fallback = Timer(const Duration(milliseconds: 160), refresh);
     try {
       final painted = await done.future.timeout(
         const Duration(seconds: 2), onTimeout: () => false,
       );
       return painted && valid() && images.ruangTarget == target;
     } finally {
-      refresh.cancel();
+      fallback.cancel();
       if (images.ruangTarget == target && previous == null) {
         images.ruangTarget = null;
       }
