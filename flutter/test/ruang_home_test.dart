@@ -189,7 +189,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('empty library keeps a fixed-header peer loader bounded',
+  testWidgets('empty library keeps a fixed-header empty peer body bounded',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(1194, 834));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -197,7 +197,18 @@ void main() {
       key: ValueKey('peer-loader-stub'),
       children: [
         SizedBox(height: 32),
-        Expanded(child: Placeholder()),
+        Expanded(
+          child: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.sentiment_very_dissatisfied_rounded, size: 40),
+                SizedBox(height: 10),
+                Text('No recent devices'),
+              ],
+            ),
+          ),
+        ),
       ],
     );
     await tester.pumpWidget(home(peersEmpty: true, peers: peerLoader));

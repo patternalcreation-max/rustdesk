@@ -287,7 +287,9 @@ class RuangConnection extends StatelessWidget {
             if (peersEmpty) ...[
               // Keep the peer page mounted and expose its 32px tab switcher
               // so an empty Recent tab can still load another peer source.
-              SizedBox(height: 64, child: peers),
+              // The remaining space covers its centered empty icon and text,
+              // plus the peer view's six-pixel vertical margins.
+              SizedBox(height: 128, child: peers),
               emptyCard,
             ] else
               Expanded(child: peers),
@@ -431,3 +433,4 @@ class RuangIdField extends StatelessWidget {
     );
   }
 }
+
