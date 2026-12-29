@@ -218,6 +218,48 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('empty library clips a multi-line peer body in the 128px slot',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1194, 834));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final peerPage = Column(
+      key: ValueKey('peer-page-multiline'),
+      children: [
+        SizedBox(height: 32),
+        Expanded(
+          child: ClipRect(
+            child: SingleChildScrollView(
+              physics: ClampingScrollPhysics(),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: 84),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sentiment_very_dissatisfied_rounded, size: 40),
+                      SizedBox(height: 10),
+                      Text(
+                        'Tidak ada perangkat terbaru.\n'
+                        'Sambungkan perangkat untuk mulai.\n'
+                        'Coba lagi setelah perangkat tersedia.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    await tester.pumpWidget(home(peersEmpty: true, peers: peerPage));
+
+    expect(find.byKey(const ValueKey('ruang-empty-card')), findsOneWidget);
+    expect(find.textContaining('Tidak ada perangkat terbaru.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('empty library keeps peer tabs usable for discovery loading',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(1194, 834));
