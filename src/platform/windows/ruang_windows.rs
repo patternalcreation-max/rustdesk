@@ -216,7 +216,11 @@ impl Card {
     }
 }
 
+#[path = "ruang_stage.rs"]
+mod stage;
+
 pub(crate) struct Shelf {
+    stage: Option<stage::Lease>,
     owner: Uuid,
     cards: Vec<Card>,
 }
@@ -265,6 +269,7 @@ impl Shelf {
     pub(crate) fn new() -> Self {
         Self {
             owner: Uuid::new_v4(),
+            stage: None,
             cards: Vec::new(),
         }
     }
@@ -479,7 +484,7 @@ impl Shelf {
     }
 
     pub(crate) fn stage_resize(
-        &self,
+        &mut self,
         index: usize,
         display: &DisplayInfo,
         from: (i32, i32),
@@ -513,10 +518,17 @@ impl Shelf {
         {
             return None;
         }
-        let peer = rustdesk_idd::ResizeTarget::Peer(&name, current);
-        (rustdesk_idd::change_resolution_if_is_virtual_display(peer, target.0, target.1)
-            == Some(true))
-        .then(|| json!({}))
+        let topology = stage::Topology::read(index, &displays)?;
+        let mut version = 0;
+        let peer = rustdesk_idd::ResizeTarget::Peer(&name, current, None, &mut version);
+        if rustdesk_idd::change_resolution_if_is_virtual_display(peer, target.0, target.1)
+            != Some(true)
+        {
+            return None;
+        }
+        let previous = (from.0 as u32, from.1 as u32);
+        self.stage = stage::Lease::next(self.stage.take(), topology, previous, target, version);
+        Some(json!({}))
     }
 
     pub(crate) fn foreground(&mut self) -> Option<Value> {
@@ -696,6 +708,9 @@ impl Shelf {
 
 impl Drop for Shelf {
     fn drop(&mut self) {
+        if let Some(lease) = self.stage.take() {
+            lease.expire_after_disconnect();
+        }
         if let Some(w) = DESKTOP.lock().unwrap().as_mut() {
             if Self::restore_owned(w, self.owner).is_err() {
                 hbb_common::log::trace!("Ruang layout could not be fully restored");

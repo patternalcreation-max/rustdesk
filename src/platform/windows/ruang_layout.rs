@@ -4,11 +4,11 @@
 use std::{mem, process};
 
 #[cfg(feature = "flutter")]
-#[path = "ruang_windows.rs"]
-pub(crate) mod windows;
-#[cfg(feature = "flutter")]
 #[path = "ruang_snip.rs"]
 pub(crate) mod snip;
+#[cfg(feature = "flutter")]
+#[path = "ruang_windows.rs"]
+pub(crate) mod windows;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
@@ -367,10 +367,60 @@ pub fn list_windows() -> Result<Vec<Choice>, String> {
     Ok(choices)
 }
 
+// WORKSPACE coordinates in WINDOWPLACEMENT may be rounded by the window
+// after WM_DPICHANGED. Keep its actual outer rectangle separately in RAM.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WindowPosition {
+    monitor: isize,
+    screen: Rect,
+    work: Rect,
+    actual: Rect,
+}
+
+impl WindowPosition {
+    fn read(hwnd: isize) -> Option<Self> {
+        if unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+            return None;
+        }
+        let monitor = unsafe { MonitorFromWindow(hwnd, 0) };
+        let mut info = Monitor {
+            size: mem::size_of::<Monitor>() as u32,
+            ..Default::default()
+        };
+        let mut rect = Bounds::default();
+        if monitor == 0
+            || unsafe {
+                GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(hwnd, &mut rect) == 0
+            }
+        {
+            return None;
+        }
+        Some(Self {
+            monitor,
+            screen: info.screen.rect().ok()?,
+            work: info.work.rect().ok()?,
+            actual: rect.rect().ok()?,
+        })
+    }
+
+    fn correct(self, first: Self, settled: Self) -> bool {
+        self.monitor == first.monitor
+            && self.work == first.work
+            && self.screen == first.screen
+            && first == settled
+            && self.actual != settled.actual
+            && self.actual.x < self.screen.right()
+            && self.actual.right() > self.screen.x
+            && self.actual.y < self.screen.bottom()
+            && self.actual.bottom() > self.screen.y
+    }
+}
+
 struct Window {
     hwnd: isize,
     id: Identity,
     original: Placement,
+    position: Option<WindowPosition>,
     changed: bool,
 }
 
@@ -396,6 +446,11 @@ impl Window {
             hwnd,
             id,
             original,
+            position: if original.show == 1 {
+                WindowPosition::read(hwnd)
+            } else {
+                None
+            },
             changed: false,
         })
     }
@@ -500,7 +555,26 @@ impl Window {
         if unsafe { SetWindowPlacement(self.hwnd, &previous) } == 0 {
             return Err("Posisi jendela tidak dapat dipulihkan.".into());
         }
+        // The standard restore is complete. Do not retry it on drop if the
+        // user or Windows takes ownership in the following 30 ms.
         self.changed = false;
+        if let (Some(saved), Some(first)) = (self.position, WindowPosition::read(self.hwnd)) {
+            if saved.correct(first, first) {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                if self.check().is_ok()
+                    && WindowPosition::read(self.hwnd).is_some_and(|now| saved.correct(first, now))
+                {
+                    let r = saved.actual;
+                    if unsafe {
+                        SetWindowPos(self.hwnd, 0, r.x, r.y, r.w as i32, r.h as i32, 0x0214)
+                    } == 0
+                        || WindowPosition::read(self.hwnd) != Some(saved)
+                    {
+                        return Err("Posisi jendela berubah saat pemulihan DPI.".into());
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -672,6 +746,57 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_second_pass_only_corrects_settled_normal_windows_on_unchanged_monitors() {
+        let screen = Rect {
+            x: -1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let work = Rect { h: 1032, ..screen };
+        let actual = Rect {
+            x: -1700,
+            y: 52,
+            w: 840,
+            h: 700,
+        };
+        let original = WindowPosition {
+            monitor: 1,
+            screen,
+            work,
+            actual,
+        };
+        let scaled = WindowPosition {
+            actual: Rect { w: 740, ..actual },
+            ..original
+        };
+        assert!(original.correct(scaled, scaled));
+        assert!(!original.correct(original, original));
+        assert!(!original.correct(scaled, original));
+        for changed in [
+            WindowPosition {
+                monitor: 2,
+                ..scaled
+            },
+            WindowPosition {
+                screen: work,
+                ..scaled
+            },
+            WindowPosition {
+                work: screen,
+                ..scaled
+            },
+        ] {
+            assert!(!original.correct(changed, changed));
+        }
+        let parked = WindowPosition {
+            actual: Rect { x: 1, ..actual },
+            ..original
+        };
+        assert!(!parked.correct(scaled, scaled));
+    }
 
     #[test]
     fn crop_uses_full_monitor_then_excludes_taskbar() {

@@ -151,6 +151,7 @@ pub mod rustdesk_idd {
     struct VirtualDisplayManager {
         headless_index_name: Option<(u32, String)>,
         peer_index_name: HashMap<u32, String>,
+        stage_version: u64,
         is_driver_installed: bool,
     }
 
@@ -368,6 +369,7 @@ pub mod rustdesk_idd {
             if manager.peer_index_name.contains_key(idx) {
                 allow_err!(virtual_display::plug_out_monitor(*idx));
                 manager.peer_index_name.remove(idx);
+                manager.stage_version = manager.stage_version.wrapping_add(1);
             }
         }
         Ok(())
@@ -405,7 +407,7 @@ pub mod rustdesk_idd {
 
     pub enum ResizeTarget<'a> {
         Display(&'a str),
-        Peer(&'a str, &'a dyn Fn() -> bool),
+        Peer(&'a str, &'a dyn Fn() -> bool, Option<u64>, &'a mut u64),
     }
 
     pub fn change_resolution_if_is_virtual_display(
@@ -415,15 +417,21 @@ pub mod rustdesk_idd {
     ) -> Option<bool> {
         let name = match target {
             ResizeTarget::Display(name) => name,
-            ResizeTarget::Peer(name, current) => {
+            ResizeTarget::Peer(name, current, expected, version) => {
                 // Keep identity verification and the mode update under one lock so a
                 // recycled display name cannot redirect a Stage request to headless.
-                let manager = VIRTUAL_DISPLAY_MANAGER.try_lock().ok()?;
+                let mut manager = VIRTUAL_DISPLAY_MANAGER.try_lock().ok()?;
                 let index = manager.active_peer_index(name, &get_device_names())?;
-                return current().then(|| change_resolution(index, w, h));
+                if expected.is_some_and(|v| v != manager.stage_version) || !current() {
+                    return None;
+                }
+                manager.stage_version = manager.stage_version.wrapping_add(1);
+                *version = manager.stage_version;
+                return Some(change_resolution(index, w, h));
             }
         };
-        let lock = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+        let mut lock = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
+        lock.stage_version = lock.stage_version.wrapping_add(1);
         if let Some((index, device_name)) = &lock.headless_index_name {
             if windows::is_device_name(device_name, name) {
                 return Some(change_resolution(*index, w, h));
