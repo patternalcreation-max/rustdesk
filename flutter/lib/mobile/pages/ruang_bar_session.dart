@@ -111,8 +111,57 @@ extension _RuangBarSession on _RemotePageState {
     }
   }
 
+  void _holdAction(RuangHoldMenuEntry entry) {
+    switch (entry.id) {
+      case 'copy-pc':
+        _chord(RuangChord.copy);
+      case 'compose':
+        _compose();
+      case 'snip':
+        _action(_capture && _prefs.enabled('crop-pad')
+            ? RuangAction.cropOnPad
+            : RuangAction.capture);
+      case 'copy-pad':
+        _action(RuangAction.copyToPad);
+      case 'more':
+        _openLive();
+      default:
+        _action(entry.action);
+    }
+  }
+
   Widget _buildBar(RuangField? chat, bool keyboard) => RuangLivingCapsule(
-      apps: _quick.apps, active:_quick.active, keyboard:keyboard,
+      apps: _quick.apps, slots:_quick.slots, active:_quick.active,
+      pendingToken:_quick.pending, keyboard:keyboard,
+      glassQuality:RuangGlassQuality.full,
+      holdEntries:[
+        RuangHoldMenuEntry(id:'copy-pc', label:dockLabel('Copy PC', 'Salin PC'),
+            icon:Icons.copy_rounded, action:RuangAction.copyToPad,
+            enabled:_allowed),
+        RuangHoldMenuEntry(id:'paste-pc', label:dockLabel('Paste PC', 'Tempel PC'),
+            icon:Icons.content_paste_rounded, action:RuangAction.paste,
+            enabled:_allowed && _clipboard),
+        RuangHoldMenuEntry(id:'keyboard', label:dockLabel('Keyboard', 'Keyboard'),
+            icon:Icons.keyboard_rounded, action:RuangAction.keyboard,
+            enabled:_allowed),
+        if (_link.supports(2))
+          const RuangHoldMenuEntry(id:'apps', label:'Apps',
+              icon:Icons.grid_view_rounded, action:RuangAction.apps),
+        RuangHoldMenuEntry(id:'compose', label:dockLabel('Compose', 'Tulis'),
+            icon:Icons.edit_note_rounded, action:RuangAction.backToInput,
+            enabled:_allowed),
+        if (_pcCapture)
+          RuangHoldMenuEntry(id:'snip', label:dockLabel('Snip', 'Cuplik'),
+              icon:Icons.content_cut_rounded,
+              action:_capture && _prefs.enabled('crop-pad')
+                  ? RuangAction.cropOnPad : RuangAction.capture),
+        if (_clipboard && _link.supports(512))
+          const RuangHoldMenuEntry(id:'copy-pad', label:'Copy to iPad',
+              icon:Icons.tablet_mac_rounded, action:RuangAction.copyToPad),
+        const RuangHoldMenuEntry(id:'more', label:'More',
+            icon:Icons.more_horiz_rounded, action:RuangAction.controls),
+      ],
+      onHoldAction:_holdAction,
       onInteraction:_dockInteraction, onPick:_pickWindow, onPin:_quick.togglePin,
       onAction:_action,
       onTop:_barOnTop, onDock:_dockBar, onControls:_openLive, onCompose:_compose,

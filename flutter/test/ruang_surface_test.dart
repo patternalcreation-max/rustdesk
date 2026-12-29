@@ -343,4 +343,40 @@ void main() {
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets('capsule exposes four stable slots and pending indicator', (t) async {
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: Center(
+          child: RuangLivingCapsule(
+            apps: const [
+              RuangApp(token: 'a', label: 'Codex', display: 0),
+              RuangApp(token: 'b', label: 'Browser', display: 0),
+              RuangApp(token: 'c', label: 'Chat', display: 0),
+              RuangApp(token: 'd', label: 'Docs', display: 0),
+            ],
+            active: 'a',
+            pendingToken: 'c',
+            keyboard: false,
+            onPick: (_) {},
+            onAction: (_) {},
+            onChord: (_) {},
+            onCompose: () {},
+            onSubmit: null,
+            onControls: () {},
+            onCaret: (_, __, ___) {},
+            onDock: (_) {},
+            onTop: false,
+          ),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    for (var i = 0; i < 4; i++) {
+      expect(find.byKey(ValueKey('ruang-slot-$i')), findsOneWidget);
+    }
+    expect(find.byKey(const ValueKey('ruang-pending-c')), findsOneWidget);
+    expect(find.bySemanticsLabel('Browser'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 }

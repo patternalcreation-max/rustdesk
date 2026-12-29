@@ -6,10 +6,15 @@ import '../widgets/ruang_app_bar.dart' show RuangHoldToSend;
 import '../widgets/ruang_dock.dart' show dockLabel;
 import '../widgets/ruang_edge.dart' show RuangAction, RuangChord;
 import '../widgets/ruang_navigation.dart' show RuangApp;
+import '../widgets/ruang_quick_apps.dart' show RuangAppSlot;
+import 'hold_menu.dart';
 import 'surface.dart';
 
 typedef RuangCaret = void Function(
     RuangChord direction, bool word, bool select);
+
+/// Rendering quality supplied by the session frame meter.
+enum RuangGlassQuality { full, lowBlur, solid }
 
 Widget _button(String tip, IconData icon, VoidCallback? pressed,
         {Key? key, Color? color, VoidCallback? hold}) =>
@@ -59,6 +64,11 @@ class RuangLivingCapsule extends StatefulWidget {
       this.onSnip,
       this.idle,
       this.style = 'auto',
+      this.slots,
+      this.pendingToken,
+      this.glassQuality = RuangGlassQuality.full,
+      this.holdEntries,
+      this.onHoldAction,
       this.haptics = true,
       this.canType = true,
       this.canPaste = true,
@@ -67,7 +77,9 @@ class RuangLivingCapsule extends StatefulWidget {
       this.showKeys = true,
       this.favorites = const []});
   final List<RuangApp> apps;
+  final List<RuangAppSlot>? slots;
   final String? active;
+  final String? pendingToken;
   final Object? chatIdentity;
   final bool keyboard, onTop, haptics, canType, canPaste, canApps, showKeys;
   final List<RuangChord> favorites;
@@ -82,6 +94,9 @@ class RuangLivingCapsule extends StatefulWidget {
   final ValueChanged<bool>? onInteraction;
   final Duration? idle;
   final String style;
+  final RuangGlassQuality glassQuality;
+  final List<RuangHoldMenuEntry>? holdEntries;
+  final ValueChanged<RuangHoldMenuEntry>? onHoldAction;
 
   @override
   State<RuangLivingCapsule> createState() => _LivingState();
@@ -134,6 +149,28 @@ class _LivingState extends State<RuangLivingCapsule> {
     widget.onPick(widget.apps[(i + (v < 0 ? 1 : -1)) % widget.apps.length]);
   }
 
+  void _dispatchHold(RuangHoldMenuEntry entry) {
+    final w = widget;
+    if (w.onHoldAction != null) {
+      w.onHoldAction!(entry);
+      return;
+    }
+    switch (entry.id) {
+      case 'copy-pc':
+        if (w.canType) w.onChord(RuangChord.copy);
+      case 'compose':
+        if (w.canType) w.onCompose();
+      case 'snip':
+        w.onSnip?.call();
+      case 'copy-pad':
+        w.onCopy?.call();
+      case 'more':
+        w.onControls();
+      default:
+        w.onAction(entry.action);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final w = widget;
@@ -142,48 +179,117 @@ class _LivingState extends State<RuangLivingCapsule> {
     final seal = _button(l('Session controls', 'Kontrol sesi'),
         Icons.shield_outlined, w.onControls,
         key: const Key('ruang-live'), color: const Color(0xffce8523));
-    final keys = [
-      if (!w.keyboard)
-        InkWell(
-            onTap: w.canType ? () => w.onChord(RuangChord.esc) : null,
-            child: const SizedBox.square(
-                dimension: 44, child: Center(child: Text('Esc')))),
-      _button(l('Undo', 'Urungkan'), Icons.undo_rounded,
-          w.canType ? () => w.onChord(RuangChord.undo) : null),
-      _button(l('Copy on PC', 'Salin di PC'), Icons.copy_rounded,
-          w.canType ? () => w.onChord(RuangChord.copy) : null,
-          hold: w.onCopy),
-      _button(l('Paste on PC', 'Tempel di PC'), Icons.content_paste_rounded,
-          w.canType ? () => w.onChord(RuangChord.paste) : null,
-          hold: w.canPaste ? () => w.onAction(RuangAction.paste) : null),
-    ];
+    final slots = w.slots ??
+        [
+          for (var i = 0; i < 4; i++)
+            RuangAppSlot(index: i, app: i < w.apps.length ? w.apps[i] : null)
+        ];
+    final holdEntries = w.holdEntries ??
+        <RuangHoldMenuEntry>[
+          RuangHoldMenuEntry(
+              id: 'copy-pc',
+              label: l('Copy PC', 'Salin PC'),
+              icon: Icons.copy_rounded,
+              action: RuangAction.copyToPad,
+              enabled: w.canType),
+          RuangHoldMenuEntry(
+              id: 'paste-pc',
+              label: l('Paste PC', 'Tempel PC'),
+              icon: Icons.content_paste_rounded,
+              action: RuangAction.paste,
+              enabled: w.canType && w.canPaste),
+          RuangHoldMenuEntry(
+              id: 'keyboard',
+              label: l('Keyboard', 'Keyboard'),
+              icon: Icons.keyboard_rounded,
+              action: RuangAction.keyboard,
+              enabled: w.canType),
+          RuangHoldMenuEntry(
+              id: 'apps',
+              label: l('Apps', 'Aplikasi'),
+              icon: Icons.grid_view_rounded,
+              action: RuangAction.apps,
+              enabled: w.canApps),
+          RuangHoldMenuEntry(
+              id: 'compose',
+              label: l('Compose', 'Tulis'),
+              icon: Icons.edit_note_rounded,
+              action: RuangAction.backToInput,
+              enabled: w.canType),
+          if (w.onSnip != null)
+            RuangHoldMenuEntry(
+                id: 'snip',
+                label: l('Snip', 'Cuplik'),
+                icon: Icons.content_cut_rounded,
+                action: RuangAction.capture),
+          if (w.onCopy != null)
+            RuangHoldMenuEntry(
+                id: 'copy-pad',
+                label: l('Copy to iPad', 'Salin ke iPad'),
+                icon: Icons.tablet_mac_rounded,
+                action: RuangAction.copyToPad),
+          RuangHoldMenuEntry(
+              id: 'more',
+              label: l('More', 'Lainnya'),
+              icon: Icons.more_horiz_rounded,
+              action: RuangAction.controls),
+        ];
+
     Widget tile(RuangApp app) {
       final selected = app.token == w.active;
+      final pending = app.token == w.pendingToken;
       return Semantics(
+          label: pending ? '${app.label}, opening' : app.label,
+          liveRegion: pending,
           selected: selected,
           button: true,
           child: Tooltip(
               message: app.label,
               child: InkWell(
+                  key: ValueKey('ruang-app-${app.token}'),
                   borderRadius: BorderRadius.circular(22),
                   onTap: () => w.onPick(app),
-                   onLongPress: w.onPin == null ? null : () => w.onPin!(app),
+                  onLongPress: w.onPin == null ? null : () => w.onPin!(app),
                   child: Ink(
                       decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(22),
                           color: selected ? const Color(0x3912bc92) : null),
                       height: 44,
                       padding: const EdgeInsets.symmetric(horizontal: 11),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      child: Stack(alignment: Alignment.center, children: [
                         ruangAppIcon(app.label),
-                        if (selected) ...[
-                          const SizedBox(width: 7),
-                          ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 104),
-                              child: Text(app.label,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis))
-                        ],
+                        if (pending)
+                          Positioned.fill(
+                              child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: SizedBox.square(
+                                      key: ValueKey(
+                                          'ruang-pending-${app.token}'),
+                                      dimension: 18,
+                                      child: const CircularProgressIndicator(
+                                          value: .72, strokeWidth: 2))))
                       ])))));
+    }
+
+    Widget slotTile(RuangAppSlot slot) {
+      final app = slot.app;
+      if (app == null) {
+        return SizedBox(
+            key: ValueKey('ruang-slot-${slot.index}'),
+            width: 52,
+            height: 44,
+            child: Semantics(
+                button: true,
+                label: slot.isPlaceholder
+                    ? 'Pinned app ${slot.index + 1} unavailable'
+                    : 'Empty app slot ${slot.index + 1}',
+                child: const Icon(Icons.desktop_windows_outlined,
+                    color: Colors.grey)));
+      }
+      return SizedBox(
+          key: ValueKey('ruang-slot-${slot.index}'),
+          width: 52,
+          child: tile(app));
     }
 
     return TextFieldTapRegion(
@@ -224,46 +330,41 @@ class _LivingState extends State<RuangLivingCapsule> {
                                                 size: 16)
                                           ]))))))
                   : RuangGlass(
-                      style: w.style,
+                      style: w.glassQuality == RuangGlassQuality.solid
+                          ? 'solid'
+                          : w.style,
                       opacity: .80,
-                      blur: 10,
+                      blur:
+                          w.glassQuality == RuangGlassQuality.lowBlur ? 5 : 10,
                       child: Padding(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 4),
                           child: LayoutBuilder(builder: (context, box) {
-                            final tiny = box.maxWidth < 485;
-                            final items = <Widget>[
-                              if (w.canApps)
-                                _button(
-                                    l('Windows', 'Jendela'),
-                                    Icons.grid_view_rounded,
-                                    () => w.onAction(RuangAction.apps)),
-                              seal,
-                              if (!tiny && !w.keyboard)
-                                for (final app in w.apps.take(4)) tile(app),
-                              if (w.keyboard)
-                                RuangTypingAccessoryBar(
-                                    onCaret: w.onCaret, onChord: w.onChord),
-                              if (!tiny && w.showKeys) ...keys,
+                            final width = box.maxWidth.isFinite
+                                ? box.maxWidth.clamp(640.0, 760.0)
+                                : 760.0;
+                            final accessory = RuangTypingAccessoryBar(
+                                onCaret: w.onCaret, onChord: w.onChord);
+                            final background = RuangHoldMenu(
+                                entries: holdEntries,
+                                onSelect: _dispatchHold,
+                                onDismiss: () {},
+                                child: const SizedBox.expand());
+                            final center = w.keyboard
+                                ? accessory
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                        for (final slot in slots.take(4))
+                                          slotTile(slot),
+                                      ]);
+                            final core =
+                                Row(mainAxisSize: MainAxisSize.min, children: [
                               _button(
                                   l('Compose', 'Tulis'),
                                   Icons.edit_note_rounded,
                                   w.canType ? w.onCompose : null,
                                   key: const Key('ruang-compose')),
-                              if (w.onSnip != null)
-                                _button(l('Snip', 'Cuplik'),
-                                    Icons.content_cut_rounded, w.onSnip),
-                              if (w.onCopy != null)
-                                _button(l('Copy to iPad', 'Salin ke iPad'),
-                                    Icons.tablet_mac_rounded, w.onCopy),
-                              _button(
-                                  l('Keyboard', 'Keyboard'),
-                                  w.keyboard
-                                      ? Icons.keyboard_hide_rounded
-                                      : Icons.keyboard_rounded,
-                                  w.canType
-                                      ? () => w.onAction(RuangAction.keyboard)
-                                      : null),
                               if (w.onNewline != null)
                                 _button(
                                     'Shift ↵',
@@ -274,36 +375,44 @@ class _LivingState extends State<RuangLivingCapsule> {
                                     key: ValueKey(w.chatIdentity),
                                     width: 108,
                                     submit: w.onSubmit),
-                              if (tiny && w.showKeys) ...keys,
-                              if (w.keyboard)
-                                for (final k
-                                    in w.favorites.where((e) => !const {
-                                          RuangChord.esc,
-                                          RuangChord.tab,
-                                          RuangChord.undo,
-                                          RuangChord.copy,
-                                          RuangChord.paste
-                                        }.contains(e)))
-                                  InkWell(
-                                      onTap: () => w.onChord(k),
-                                      child: Padding(
-                                          padding: const EdgeInsets.all(12),
-                                          child: Text(k.title))),
-                            ];
-                            return Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                      child: SingleChildScrollView(
-                                          scrollDirection: Axis.horizontal,
-                                          child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: items))),
-                                  _button(l('More', 'Lainnya'),
-                                      Icons.more_horiz_rounded, w.onControls,
-                                      hold: () =>
-                                          surface.show(SurfaceMode.reading))
-                                ]);
+                              _button(
+                                  l('Keyboard', 'Keyboard'),
+                                  w.keyboard
+                                      ? Icons.keyboard_hide_rounded
+                                      : Icons.keyboard_rounded,
+                                  w.canType
+                                      ? () => w.onAction(RuangAction.keyboard)
+                                      : null),
+                              _button(l('More', 'Lainnya'),
+                                  Icons.more_horiz_rounded, w.onControls,
+                                  hold: () =>
+                                      surface.show(SurfaceMode.reading)),
+                            ]);
+                            return SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: SizedBox(
+                                    width: width,
+                                    child: Row(
+                                        mainAxisSize: MainAxisSize.max,
+                                        children: [
+                                          if (w.canApps)
+                                            _button(
+                                                l('Windows', 'Jendela'),
+                                                Icons.grid_view_rounded,
+                                                () => w.onAction(
+                                                    RuangAction.apps)),
+                                          seal,
+                                          center,
+                                          const SizedBox(width: 28),
+                                          SizedBox(
+                                              key: const Key(
+                                                  'ruang-capsule-empty'),
+                                              width: 48,
+                                              height: 52,
+                                              child: background),
+                                          const Spacer(),
+                                          core,
+                                        ])));
                           })));
               return Listener(
                   behavior: HitTestBehavior.opaque,

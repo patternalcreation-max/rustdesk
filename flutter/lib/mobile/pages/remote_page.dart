@@ -42,6 +42,7 @@ import '../ruang/performance.dart';
 import '../ruang/canvas.dart';
 import '../ruang/local_clipboard.dart';
 import '../ruang/capsule.dart';
+import '../ruang/hold_menu.dart';
 import '../ruang/composer.dart';
 import '../widgets/ruang_quick_apps.dart';
 import '../../models/ruang_presentation.dart';

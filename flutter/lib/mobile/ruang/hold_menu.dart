@@ -1,0 +1,280 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../widgets/ruang_edge.dart' show RuangAction;
+
+/// An action available from a capsule hold. The caller is responsible for
+/// filtering this list against the current host capabilities.
+class RuangHoldMenuEntry {
+  const RuangHoldMenuEntry({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.action,
+    this.enabled = true,
+  });
+
+  final String id;
+  final String label;
+  final IconData icon;
+  final bool enabled;
+  final RuangAction action;
+}
+
+/// A local, tap-selected radial menu. Pointer handling belongs to this widget
+/// and its capsule child, so the remote canvas never enters its gesture arena.
+/// A hold starts only on the widget's background and is cancelled by movement
+/// before the 420 ms threshold.
+class RuangHoldMenu extends StatefulWidget {
+  const RuangHoldMenu({
+    super.key,
+    required this.entries,
+    required this.onSelect,
+    required this.onDismiss,
+    this.child,
+    this.holdDuration = const Duration(milliseconds: 420),
+    this.cancelDistance = 16,
+  });
+
+  final List<RuangHoldMenuEntry> entries;
+  final ValueChanged<RuangHoldMenuEntry> onSelect;
+  final VoidCallback onDismiss;
+  final Widget? child;
+  final Duration holdDuration;
+  final double cancelDistance;
+
+  @override
+  State<RuangHoldMenu> createState() => _RuangHoldMenuState();
+}
+
+class _RuangHoldMenuState extends State<RuangHoldMenu> {
+  Timer? _timer;
+  int? _pointer;
+  Offset? _origin;
+  bool _open = false;
+  bool _moved = false;
+
+  @override
+  void dispose() {
+    _cancel();
+    super.dispose();
+  }
+
+  void _cancel() {
+    _timer?.cancel();
+    _timer = null;
+    _pointer = null;
+    _origin = null;
+    _moved = false;
+  }
+
+  void _down(PointerDownEvent event) {
+    if (_open || _pointer != null || widget.entries.isEmpty) return;
+    _pointer = event.pointer;
+    _origin = event.localPosition;
+    _moved = false;
+    _timer = Timer(widget.holdDuration, () {
+      if (!mounted || _pointer == null || _moved || _origin == null) return;
+      setState(() => _open = true);
+    });
+  }
+
+  void _move(PointerMoveEvent event) {
+    if (event.pointer != _pointer || _origin == null) return;
+    if (_open) {
+      return;
+    }
+    if ((event.localPosition - _origin!).distance > widget.cancelDistance) {
+      _moved = true;
+      _cancel();
+    }
+  }
+
+  void _up(PointerUpEvent event) {
+    if (event.pointer != _pointer) return;
+    if (_open && _origin != null) {
+      final moved =
+          (event.localPosition - _origin!).distance > widget.cancelDistance;
+      _pointer = null;
+      if (moved) {
+        _close();
+        widget.onDismiss();
+      }
+      // A hold release at the center completes the open gesture. Wedges are
+      // selected by a subsequent tap so a drag cannot trigger an action.
+      return;
+    }
+    _cancel();
+  }
+
+  void _cancelPointer(PointerCancelEvent event) {
+    if (event.pointer != _pointer) return;
+    final wasOpen = _open;
+    _close();
+    if (wasOpen) widget.onDismiss();
+  }
+
+  void _close() {
+    _timer?.cancel();
+    _timer = null;
+    if (mounted && _open) setState(() => _open = false);
+    _pointer = null;
+    _origin = null;
+    _moved = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = widget.child ?? const SizedBox.expand();
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: _down,
+      onPointerMove: _move,
+      onPointerUp: _up,
+      onPointerCancel: _cancelPointer,
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          content,
+          if (_open && _origin != null)
+            Positioned.fill(
+              child: _RuangRadialMenu(
+                entries: widget.entries,
+                origin: _origin!,
+                onSelect: (entry) {
+                  _close();
+                  if (entry.enabled) {
+                    widget.onSelect(entry);
+                  } else {
+                    widget.onDismiss();
+                  }
+                },
+                onDismiss: () {
+                  _close();
+                  widget.onDismiss();
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RuangRadialMenu extends StatelessWidget {
+  const _RuangRadialMenu({
+    required this.entries,
+    required this.origin,
+    required this.onSelect,
+    required this.onDismiss,
+  });
+
+  final List<RuangHoldMenuEntry> entries;
+  final Offset origin;
+  final ValueChanged<RuangHoldMenuEntry> onSelect;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = entries.length;
+    final radius = 88.0;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: onDismiss,
+        ),
+        Positioned(
+          left: origin.dx - 33,
+          top: origin.dy - 33,
+          width: 66,
+          height: 66,
+          child: GestureDetector(
+            onTap: onDismiss,
+            child: Semantics(
+              button: true,
+              label: 'Dismiss hold menu',
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Theme.of(context).colorScheme.surface.withOpacity(.97),
+                  border:
+                      Border.all(color: Theme.of(context).colorScheme.outline),
+                ),
+                child: const Center(child: Icon(Icons.close_rounded, size: 22)),
+              ),
+            ),
+          ),
+        ),
+        for (var index = 0; index < count; index++)
+          _wedge(context, entries[index], index, count, radius),
+      ],
+    );
+  }
+
+  Widget _wedge(
+    BuildContext context,
+    RuangHoldMenuEntry entry,
+    int index,
+    int count,
+    double radius,
+  ) {
+    final angle = -math.pi / 2 + (index + .5) * 2 * math.pi / count;
+    final center = Offset(
+      origin.dx + math.cos(angle) * radius,
+      origin.dy + math.sin(angle) * radius,
+    );
+    final foreground = Theme.of(context).colorScheme.onSurface;
+    return Positioned(
+      left: center.dx - 22,
+      top: center.dy - 22,
+      width: 44,
+      height: 44,
+      child: GestureDetector(
+        onTap: () => onSelect(entry),
+        child: Semantics(
+          container: true,
+          excludeSemantics: true,
+          button: true,
+          enabled: entry.enabled,
+          label: entry.label,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: (entry.enabled
+                      ? Theme.of(context).colorScheme.surface
+                      : Theme.of(context).disabledColor)
+                  .withOpacity(.97),
+              border: Border.all(
+                color: entry.enabled
+                    ? Theme.of(context).colorScheme.primary
+                    : Theme.of(context).disabledColor,
+              ),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  entry.icon,
+                  size: 18,
+                  color:
+                      entry.enabled ? foreground : foreground.withOpacity(.45),
+                ),
+                SizedBox(
+                  width: 42,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(entry.label),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
