@@ -37,7 +37,8 @@ void main() {
     );
   });
   tearDown(() => link.dispose());
-  void answer(int i, {String field = 'A', String state = 'editable'}) =>
+  void answer(int i,
+      {String field = 'A', String state = 'editable', String token = 'W'}) =>
       link.accept(
         jsonEncode({
           'id': sent[i]['id'],
@@ -45,7 +46,7 @@ void main() {
           'ok': true,
           'state': state,
           'field': field,
-          'token': 'W',
+          'token': token,
         }),
       );
   test('verified chat waits for app identity and dismiss keeps the target for Return recheck', () async {
@@ -149,6 +150,57 @@ void main() {
       expect(await c, true);
     },
   );
+  test('field token mismatch rejects local and pending lease checks', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    final otherToken = RuangField({
+      'state': 'editable',
+      'field': field.field,
+      'token': 'other-window',
+    });
+    expect(await typing.stillFocused(otherToken), isFalse);
+    expect(sent, hasLength(1));
+
+    typing.invalidateLease();
+    final pending = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    answer(1, token: 'other-window');
+    expect(await pending, isFalse);
+    final fresh = typing.stillFocused(field);
+    expect(sent, hasLength(3));
+    answer(2);
+    expect(await fresh, isTrue);
+  });
+  test('link epoch mismatch rejects a pending focus response', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    typing.invalidateLease();
+    final pending = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    answer(1);
+    link.invalidate();
+    expect(await pending, isFalse);
+
+    final fresh = typing.stillFocused(field);
+    expect(sent, hasLength(3));
+    answer(2);
+    expect(await fresh, isTrue);
+  });
+  test('injected lease clock clamps a backward sample', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    now = 200000;
+    expect(await typing.stillFocused(field), isTrue);
+    now = 100000;
+    expect(await typing.stillFocused(field), isTrue);
+    expect(sent, hasLength(1));
+  });
   test('verified focus lease is exact at its 350 ms boundary', () async {
     final click = typing.click();
     answer(0);
