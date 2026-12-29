@@ -7,6 +7,8 @@ import 'package:flutter/rendering.dart';
 
 import '../widgets/ruang_edge.dart' show RuangAction;
 
+const kRuangScreenshotPcActionId = 'screenshot-pc';
+
 /// Keeps the radial menu's 44 logical pixel wedges inside the overlay's safe
 /// bounds. The menu uses an 88 pixel center radius, so its center needs one
 /// additional half-wedge (22 pixels) of clearance on every side.
@@ -76,7 +78,7 @@ List<RuangHoldMenuEntry> ruangFilterHoldMenuEntries(
           'copy-pc' || 'keyboard' || 'compose' => canType,
           'paste-pc' => canType && canPaste,
           'apps' => canApps,
-          'snip' => canSnip,
+          'snip' || kRuangScreenshotPcActionId => canSnip,
           'copy-pad' => canCopyPad,
           _ => true,
         })

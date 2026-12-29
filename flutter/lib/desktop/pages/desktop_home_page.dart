@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/ruang_brand.dart';
+import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
@@ -14,9 +15,11 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/update_progress.dart';
+import 'package:flutter_hbb/desktop/widgets/ruang_desktop_home.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/common/widgets/peer_tab_page.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:get/get.dart';
@@ -55,11 +58,17 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   final RxBool _block = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
+  final _ruangConnectController = IDTextEditingController();
+  final _ruangConnectFocusNode = FocusNode();
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
+    if (isWindows && !bind.isCustomClient()) {
+      return _buildBlock(
+          child: _buildRuangDesktopHome(context, isIncomingOnly));
+    }
     return _buildBlock(
         child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -69,6 +78,62 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
       ],
     ));
+  }
+
+  Widget _buildRuangDesktopHome(BuildContext context, bool isIncomingOnly) {
+    return Obx(() {
+      final stopped = svcStopped.value;
+      final status = stateGlobal.svcStatus.value;
+      final serviceReady = !stopped && status == SvcStatus.ready;
+      final model = gFFI.serverModel;
+      final showOneTime = model.approveMode != 'click' &&
+          model.verificationMethod != kUsePermanentPassword;
+      final statusLabel = stopped
+          ? translate('Service is not running')
+          : status == SvcStatus.connecting
+              ? translate('connecting_status')
+              : status == SvcStatus.notReady
+                  ? translate('not_ready_status')
+                  : translate('Ready');
+      return ChangeNotifierProvider.value(
+        value: model,
+        child: Consumer<ServerModel>(
+          builder: (context, model, _) => RuangDesktopHome(
+            controller: _ruangConnectController,
+            focusNode: _ruangConnectFocusNode,
+            onConnect: (id) => connectMainDesktop(
+              id,
+              isFileTransfer: false,
+              isViewCamera: false,
+              isTerminal: false,
+              isTcpTunneling: false,
+              isRDP: false,
+            ),
+            localId: isIncomingOnly ? '' : model.serverId.text,
+            oneTimePassword: isIncomingOnly || !showOneTime
+                ? ''
+                : model.serverPasswd.text,
+            serviceLabel: statusLabel,
+            serviceReady: serviceReady,
+            buildLabel: const String.fromEnvironment('RUANG_BUILD_NUM').isEmpty
+                ? ''
+                : 'Build ${const String.fromEnvironment('RUANG_BUILD_NUM')}',
+            appName: 'Ruang control center',
+            onSettings: DesktopTabPage.onAddSetting,
+            onCopyLocalId: () {
+              Clipboard.setData(ClipboardData(text: model.serverId.text));
+              showToast(translate('Copied'));
+            },
+            onCopyPassword: () {
+              Clipboard.setData(ClipboardData(text: model.serverPasswd.text));
+              showToast(translate('Copied'));
+            },
+            onStartService: stopped ? () => start_service(true) : null,
+            recentContent: isIncomingOnly ? null : PeerTabPage(),
+          ),
+        ),
+      );
+    });
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -910,6 +975,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   @override
   void dispose() {
+    _ruangConnectController.dispose();
+    _ruangConnectFocusNode.dispose();
     _uniLinksSubscription?.cancel();
     Get.delete<RxBool>(tag: 'stop-service');
     _updateTimer?.cancel();

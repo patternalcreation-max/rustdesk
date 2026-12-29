@@ -20,11 +20,11 @@ void main() {
         ),
       ),
     ));
-    await tester.tap(find.text('Snip PC'));
+    await tester.tap(find.text('Screenshot PC'));
     await tester.pump();
     expect(events, [RuangAction.capture]);
     expect(find.text('Crop on iPad'), findsNothing);
-    for (final label in ['Snip on PC (PrtSc)', 'Crop on iPad']) {
+    for (final label in ['Screenshot PC (PrtSc)', 'Crop on iPad']) {
       await tester.tap(find.byTooltip('More tools'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text(label));
@@ -58,7 +58,7 @@ void main() {
           ),
         ),
       ));
-      await tester.tap(find.byTooltip('Snip on PC (PrtSc)'));
+      await tester.tap(find.byTooltip('Screenshot PC (PrtSc)'));
       await tester.pump();
       expect(events, [if (allowed) RuangAction.capture]);
       await tester.tap(find.byTooltip('More tools'));

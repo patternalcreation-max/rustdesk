@@ -125,10 +125,9 @@ extension _RuangBarSession on _RemotePageState {
         if (_allowed) _chord(RuangChord.paste);
       case 'compose':
         _compose();
+      case kRuangScreenshotPcActionId:
       case 'snip':
-        _action(_capture && _prefs.enabled('crop-pad')
-            ? RuangAction.cropOnPad
-            : RuangAction.capture);
+        _action(RuangAction.capture);
       case 'copy-pad':
         _action(RuangAction.copyToPad);
       case 'more':
@@ -157,10 +156,10 @@ extension _RuangBarSession on _RemotePageState {
         RuangHoldMenuEntry(id:'compose', label:dockLabel('Compose', 'Tulis'),
             icon:Icons.edit_note_rounded, action:RuangAction.backToInput,
             enabled:_allowed),
-        RuangHoldMenuEntry(id:'snip', label:dockLabel('Snip', 'Cuplik'),
+        RuangHoldMenuEntry(id:kRuangScreenshotPcActionId,
+            label:dockLabel('Screenshot PC', 'Screenshot PC'),
             icon:Icons.content_cut_rounded,
-            action:_capture && _prefs.enabled('crop-pad')
-                ? RuangAction.cropOnPad : RuangAction.capture),
+            action:RuangAction.capture),
         const RuangHoldMenuEntry(id:'copy-pad', label:'Copy to iPad',
             icon:Icons.tablet_mac_rounded, action:RuangAction.copyToPad),
         const RuangHoldMenuEntry(id:'more', label:'More',
@@ -177,8 +176,7 @@ extension _RuangBarSession on _RemotePageState {
       canType:_allowed,canPaste:_clipboard,canApps:_link.supports(2),showKeys:_quickTools,
       favorites:_favorites, onRefresh:()=>unawaited(_reloadBar()),
       onCopy:_clipboard && _link.supports(512) ? ()=>_action(RuangAction.copyToPad):null,
-      onSnip:_pcCapture ? ()=>_action(_capture && _prefs.enabled('crop-pad') ?
-        RuangAction.cropOnPad : RuangAction.capture):null,
+      onSnip:_pcCapture ? ()=>_action(RuangAction.capture):null,
       onChord:_chord,
       onCaret:(key,word,select){
         if (!_room || _roomBlocked || !_allowed || !_showEdit || _barPaused ||

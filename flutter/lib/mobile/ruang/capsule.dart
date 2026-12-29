@@ -161,6 +161,7 @@ class _LivingState extends State<RuangLivingCapsule> {
         if (w.canType) w.onChord(RuangChord.copy);
       case 'compose':
         if (w.canType) w.onCompose();
+      case kRuangScreenshotPcActionId:
       case 'snip':
         w.onSnip?.call();
       case 'copy-pad':
@@ -221,8 +222,8 @@ class _LivingState extends State<RuangLivingCapsule> {
               enabled: w.canType),
           if (w.onSnip != null)
             RuangHoldMenuEntry(
-                id: 'snip',
-                label: l('Snip', 'Cuplik'),
+                id: kRuangScreenshotPcActionId,
+                label: l('Screenshot PC', 'Screenshot PC'),
                 icon: Icons.content_cut_rounded,
                 action: RuangAction.capture),
           if (w.onCopy != null)

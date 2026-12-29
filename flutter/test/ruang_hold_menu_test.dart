@@ -134,6 +134,25 @@ void main() {
         ['copy-pc', 'keyboard', 'compose', 'more']);
   });
 
+  test('Screenshot PC is the canonical host screenshot action', () {
+    final filtered = ruangFilterHoldMenuEntries([
+      const RuangHoldMenuEntry(
+        id: kRuangScreenshotPcActionId,
+        label: 'Screenshot PC',
+        icon: Icons.photo_camera_outlined,
+        action: RuangAction.capture,
+      ),
+    ],
+        canType: false,
+        canPaste: false,
+        canApps: false,
+        canSnip: true,
+        canCopyPad: false);
+    expect(filtered.single.id, kRuangScreenshotPcActionId);
+    expect(filtered.single.label, 'Screenshot PC');
+    expect(filtered.single.action, RuangAction.capture);
+  });
+
   test('edge origins clamp the menu center with wedge clearance and safe bounds',
       () {
     const size = Size(834, 700);

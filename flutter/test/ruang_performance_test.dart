@@ -18,7 +18,8 @@ void main() {
     expect(changes, 1);
   });
 
-  test('quality needs thirty recovered frames and the cooldown before full', () {
+  test('quality needs thirty recovered frames and the cooldown before full',
+      () {
     final controller = RuangGlassQualityController();
     for (var i = 0; i < 3; i++) {
       controller.observeFrame(const Duration(microseconds: 16668));
@@ -29,6 +30,24 @@ void main() {
       controller.observeFrame(const Duration(microseconds: 16667));
     }
     expect(controller.quality, RuangGlassQuality.full);
+  });
+
+  test('quality falls back to a solid surface under sustained pressure', () {
+    final controller = RuangGlassQualityController();
+    for (var i = 0; i < 3; i++) {
+      controller.observeFrame(const Duration(microseconds: 16668));
+    }
+    expect(controller.quality, RuangGlassQuality.lowBlur);
+
+    for (var i = 0; i < 30; i++) {
+      controller.observeFrame(const Duration(microseconds: 16668));
+    }
+    expect(controller.quality, RuangGlassQuality.solid);
+
+    for (var i = 0; i < 30; i++) {
+      controller.observeFrame(const Duration(microseconds: 16667));
+    }
+    expect(controller.quality, RuangGlassQuality.lowBlur);
   });
 
   test('quality cooldown prevents a short recovery from flapping', () {

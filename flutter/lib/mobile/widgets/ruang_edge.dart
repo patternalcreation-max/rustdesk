@@ -457,8 +457,8 @@ class _RuangEdgeState extends State<RuangEdge> {
                         icon: Icons.undo_rounded,
                       ),
                       _snipButton(button(
-                        l('Snip PC', 'Cuplik PC'),
-                        l('Snip on PC (PrtSc)', 'Cuplik di PC (PrtSc)'),
+                        l('Screenshot PC', 'Screenshot PC'),
+                        l('Screenshot PC (PrtSc)', 'Screenshot PC (PrtSc)'),
                         widget.canCapture
                             ? () => _choose(RuangAction.capture)
                             : null,
@@ -706,7 +706,7 @@ class _RuangEdgeState extends State<RuangEdge> {
                 ),
                 _snipButton(row(
                   Icons.photo_camera_outlined,
-                  l('Snip on PC (PrtSc)', 'Cuplik di PC (PrtSc)'),
+                  l('Screenshot PC (PrtSc)', 'Screenshot PC (PrtSc)'),
                   RuangAction.capture,
                   enabled: widget.canCapture,
                 )),

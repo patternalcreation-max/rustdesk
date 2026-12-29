@@ -11,6 +11,7 @@ enum RuangGlassQuality { full, lowBlur, solid }
 class RuangGlassQualityController extends ChangeNotifier {
   static const frameBudget = Duration(microseconds: 16667);
   static const transitionCooldown = Duration(milliseconds: 500);
+  static const solidOverBudgetFrames = 30;
 
   RuangGlassQuality _quality = RuangGlassQuality.full;
   Duration _sinceTransition = transitionCooldown;
@@ -35,9 +36,17 @@ class RuangGlassQualityController extends ChangeNotifier {
         _sinceTransition >= transitionCooldown) {
       _setQuality(RuangGlassQuality.lowBlur);
     } else if (_quality == RuangGlassQuality.lowBlur &&
+        _overBudget >= solidOverBudgetFrames &&
+        _sinceTransition >= transitionCooldown) {
+      _setQuality(RuangGlassQuality.solid);
+    } else if (_quality == RuangGlassQuality.lowBlur &&
         _recovered >= 30 &&
         _sinceTransition >= transitionCooldown) {
       _setQuality(RuangGlassQuality.full);
+    } else if (_quality == RuangGlassQuality.solid &&
+        _recovered >= 30 &&
+        _sinceTransition >= transitionCooldown) {
+      _setQuality(RuangGlassQuality.lowBlur);
     }
   }
 
