@@ -126,6 +126,21 @@ void main() {
     bar.dispose();
   });
 
+  test('Exact window ID wins over an earlier token collision', () {
+    final bar = RuangQuickApps(pins: const [
+      RuangAppPin(windowId: 'stable', token: 'shared'),
+    ]);
+    const tokenMatch = RuangApp(
+      token: 'shared', windowId: 'other', label: 'Chrome 1', display: 0,
+    );
+    const idMatch = RuangApp(
+      token: 'shared', windowId: 'stable', label: 'Chrome 2', display: 0,
+    );
+    bar.populate([tokenMatch, idMatch], idMatch.token);
+    expect(bar.slots.first.app, same(idMatch));
+    bar.dispose();
+  });
+
   test('Pin records with the same window or fallback token occupy one slot', () {
     final bar = RuangQuickApps(pins: const [
       RuangAppPin(windowId: 'stable', token: 'a'),
@@ -136,6 +151,19 @@ void main() {
     expect(bar.pins.map((pin) => pin.identityKey), ['stable', 'other']);
     bar.populate([a, b], 'a');
     expect(bar.slots.map((slot) => slot.app?.token), ['a', 'b', isNull, isNull]);
+    bar.dispose();
+  });
+
+  test('Mixed alias pins cannot assign one host window twice', () {
+    final bar = RuangQuickApps(pins: const [
+      RuangAppPin(windowId: 'stable', token: 'old'),
+      RuangAppPin(token: 'new'),
+    ]);
+    const current = RuangApp(
+      token: 'new', windowId: 'stable', label: 'Chrome 1', display: 0,
+    );
+    bar.populate([current], current.token);
+    expect(bar.slots.map((slot) => slot.app?.token), ['new', isNull, isNull, isNull]);
     bar.dispose();
   });
 

@@ -167,7 +167,7 @@ class RuangQuickApps extends ChangeNotifier {
       final used = <String>{};
       final resolved = <RuangAppSlot>[];
       for (final pin in _pins) {
-        final app = _firstWhereOrNull(_latest, pin.matches);
+        final app = _resolvePin(pin, used);
         if (app != null) used.add(_appKey(app));
         resolved.add(RuangAppSlot(index: resolved.length, pin: pin, app: app));
       }
@@ -309,6 +309,24 @@ class RuangQuickApps extends ChangeNotifier {
       old.display == next.display &&
       old.label == next.label &&
       old.minimized == next.minimized;
+
+  RuangApp? _resolvePin(RuangAppPin pin, Set<String> used) {
+    if (pin.windowId != null) {
+      final byWindowId = _firstWhereOrNull(
+        _latest,
+        (app) =>
+            app.windowId == pin.windowId && !used.contains(_appKey(app)),
+      );
+      if (byWindowId != null) return byWindowId;
+    }
+    return _firstWhereOrNull(
+      _latest,
+      (app) =>
+          pin.token != null &&
+          app.token == pin.token &&
+          !used.contains(_appKey(app)),
+    );
+  }
 
   @override
   void dispose() {
