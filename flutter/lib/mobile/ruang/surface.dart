@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../widgets/adaptive_display.dart';
+import 'performance.dart';
 
 class RuangPreferences {
   RuangPreferences(this.read, this.write);
@@ -314,19 +315,24 @@ class RuangGlass extends StatelessWidget {
       this.style = 'auto',
       this.radius = 26,
       this.opacity = .88,
-      this.blur = 15});
+      this.blur = 15,
+      this.quality = RuangGlassQuality.full});
   final Widget child;
   final String style;
   final double radius;
   final double opacity;
   final double blur;
+  final RuangGlassQuality quality;
   @override
   Widget build(BuildContext context) {
     final light = style == 'light' ||
         (style == 'auto' && Theme.of(context).brightness == Brightness.light);
     final solid = style == 'solid' ||
+        quality == RuangGlassQuality.solid ||
         MediaQuery.highContrastOf(context) ||
         MediaQuery.disableAnimationsOf(context);
+    final effectiveBlur =
+        quality == RuangGlassQuality.lowBlur ? 5.0 : blur;
     final surface = light ? const Color(0xfff6fcfa) : const Color(0xff102427);
     final ink = light ? const Color(0xff112f33) : const Color(0xfff0f9f7);
     final rounded = BorderRadius.circular(radius);
@@ -369,7 +375,8 @@ class RuangGlass extends StatelessWidget {
                 child: solid
                     ? body
                     : BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                        filter: ImageFilter.blur(
+                            sigmaX: effectiveBlur, sigmaY: effectiveBlur),
                         child: body))));
   }
 }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_navigation.dart';
+import 'package:flutter_hbb/mobile/ruang/performance.dart';
 import 'package:flutter_hbb/mobile/ruang/surface.dart';
 import 'package:flutter_hbb/mobile/ruang/capsule.dart';
 import 'package:flutter_hbb/mobile/ruang/canvas.dart';
@@ -15,6 +16,41 @@ import 'package:flutter_hbb/mobile/widgets/ruang_quick_apps.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_edge.dart';
 
 void main() {
+  testWidgets('glass quality uses a five sigma blur', (t) async {
+    await t.pumpWidget(const MaterialApp(
+      home: RuangGlass(
+        quality: RuangGlassQuality.lowBlur,
+        child: SizedBox(width: 80, height: 40),
+      ),
+    ));
+    final filter = t.widget<BackdropFilter>(find.byType(BackdropFilter));
+    expect(filter.filter.toString(), contains('5'));
+  });
+
+  testWidgets('solid quality and accessibility settings remove the backdrop filter',
+      (t) async {
+    Future<void> pump(MediaQueryData data, RuangGlassQuality quality,
+        {String style = 'auto'}) async {
+      await t.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: data,
+          child: RuangGlass(
+            quality: quality,
+            style: style,
+            child: const SizedBox(width: 80, height: 40),
+          ),
+        ),
+      ));
+      expect(find.byType(BackdropFilter), findsNothing);
+    }
+
+    await pump(const MediaQueryData(), RuangGlassQuality.solid);
+    await pump(const MediaQueryData(), RuangGlassQuality.full, style: 'solid');
+    await pump(const MediaQueryData(highContrast: true), RuangGlassQuality.full);
+    await pump(const MediaQueryData(disableAnimations: true),
+        RuangGlassQuality.full);
+  });
+
   test('only a session or access change discards an unsent draft', () {
     RuangRoomSnapshot snapshot(String geometry, {int session = 1, bool clipboard = true}) =>
         (identity: ('A', session), geometry: geometry, allowed: true, clipboard: clipboard, caps: 971);

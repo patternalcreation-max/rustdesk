@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/gestures.dart' show PointerSignalEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show FrameTiming, TimingsCallback;
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -234,6 +235,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _callout = false;
   VoidCallback? _closeLocal;
   final _meter = RuangFrameMeter();
+  final _glassQuality = RuangGlassQualityController();
+  late final TimingsCallback _glassTimingsCallback = _observeGlassTimings;
   final _roomClock = Stopwatch();
   bool _waitingFront = false, _frontDirty = false, _resumeDelayed = false;
   bool _ecoPreview = false, _autoGlass = true;
@@ -318,9 +321,22 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     gFFI.dialogManager.loadMobileActionsOverlayVisible();
   }
 
+  void _observeGlassTimings(List<FrameTiming> timings) {
+    if (!_room || !mounted) return;
+    for (final timing in timings) {
+      _glassQuality.observeFrame(timing.totalSpan);
+    }
+  }
+
+  void _glassQualityChanged() {
+    if (mounted && _room) _roomUpdate();
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addTimingsCallback(_glassTimingsCallback);
+    _glassQuality.addListener(_glassQualityChanged);
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -391,6 +407,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   Future<void> dispose() async {
+    WidgetsBinding.instance.removeTimingsCallback(_glassTimingsCallback);
+    _glassQuality.removeListener(_glassQualityChanged);
+    _glassQuality.dispose();
     if (_room) _endRoom();
     _composeText.dispose();
     _selection.dispose();

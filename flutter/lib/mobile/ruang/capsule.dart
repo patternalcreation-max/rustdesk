@@ -8,13 +8,11 @@ import '../widgets/ruang_edge.dart' show RuangAction, RuangChord;
 import '../widgets/ruang_navigation.dart' show RuangApp;
 import '../widgets/ruang_quick_apps.dart' show RuangAppSlot;
 import 'hold_menu.dart';
+import 'performance.dart';
 import 'surface.dart';
 
 typedef RuangCaret = void Function(
     RuangChord direction, bool word, bool select);
-
-/// Rendering quality supplied by the session frame meter.
-enum RuangGlassQuality { full, lowBlur, solid }
 
 Widget _button(String tip, IconData icon, VoidCallback? pressed,
         {Key? key, Color? color, VoidCallback? hold}) =>
@@ -332,6 +330,7 @@ class _LivingState extends State<RuangLivingCapsule> {
                           child: Center(
                               child: RuangGlass(
                                   style: w.style,
+                                  quality: w.glassQuality,
                                   child: Padding(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 13, vertical: 6),
@@ -353,12 +352,10 @@ class _LivingState extends State<RuangLivingCapsule> {
                                                 size: 16)
                                           ]))))))
                   : RuangGlass(
-                      style: w.glassQuality == RuangGlassQuality.solid
-                          ? 'solid'
-                          : w.style,
+                      style: w.style,
+                      quality: w.glassQuality,
                       opacity: .80,
-                      blur:
-                          w.glassQuality == RuangGlassQuality.lowBlur ? 5 : 10,
+                      blur: 10,
                       child: Padding(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 4),

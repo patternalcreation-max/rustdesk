@@ -1,4 +1,62 @@
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+
+enum RuangGlassQuality { full, lowBlur, solid }
+
+/// Chooses the least expensive glass effect after sustained frame pressure.
+///
+/// Frame samples are deliberately kept separate from [RuangFrameMeter], which
+/// samples remote pixels to choose a light or dark tone. This controller only
+/// publishes when its quality mode changes, so a timing callback cannot rebuild
+/// the capsule once per frame.
+class RuangGlassQualityController extends ChangeNotifier {
+  static const frameBudget = Duration(microseconds: 16667);
+  static const transitionCooldown = Duration(milliseconds: 500);
+
+  RuangGlassQuality _quality = RuangGlassQuality.full;
+  Duration _sinceTransition = transitionCooldown;
+  int _overBudget = 0;
+  int _recovered = 0;
+
+  RuangGlassQuality get quality => _quality;
+
+  void observeFrame(Duration frameTime) {
+    if (frameTime < Duration.zero) return;
+    _sinceTransition += frameTime;
+    if (frameTime > frameBudget) {
+      _overBudget++;
+      _recovered = 0;
+    } else {
+      _recovered++;
+      _overBudget = 0;
+    }
+
+    if (_quality == RuangGlassQuality.full &&
+        _overBudget >= 3 &&
+        _sinceTransition >= transitionCooldown) {
+      _setQuality(RuangGlassQuality.lowBlur);
+    } else if (_quality == RuangGlassQuality.lowBlur &&
+        _recovered >= 30 &&
+        _sinceTransition >= transitionCooldown) {
+      _setQuality(RuangGlassQuality.full);
+    }
+  }
+
+  void reset() {
+    _overBudget = 0;
+    _recovered = 0;
+    _sinceTransition = transitionCooldown;
+    _setQuality(RuangGlassQuality.full);
+  }
+
+  void _setQuality(RuangGlassQuality next) {
+    if (_quality == next) return;
+    _quality = next;
+    _sinceTransition = Duration.zero;
+    _overBudget = 0;
+    _recovered = 0;
+    notifyListeners();
+  }
+}
 
 /// Samples the two bands where the capsule docks. Called synchronously while
 /// the decoder owns its buffer. Neither the buffer nor the samples are retained.

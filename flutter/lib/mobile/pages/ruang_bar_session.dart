@@ -139,7 +139,7 @@ extension _RuangBarSession on _RemotePageState {
   Widget _buildBar(RuangField? chat, bool keyboard) => RuangLivingCapsule(
       apps: _quick.apps, slots:_quick.slots, active:_quick.active,
       pendingToken:_quick.pending, keyboard:keyboard,
-      glassQuality:RuangGlassQuality.full,
+      glassQuality:_glassQuality.quality,
       holdEntries:ruangFilterHoldMenuEntries([
         RuangHoldMenuEntry(id:'copy-pc', label:dockLabel('Copy PC', 'Salin PC'),
             icon:Icons.copy_rounded, action:RuangAction.copyToPad,
