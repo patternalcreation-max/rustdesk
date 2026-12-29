@@ -98,10 +98,39 @@ void main() {
     final center = testerCenter(t, find.byType(SizedBox).last);
     final hold = await t.startGesture(center);
     await t.pump(const Duration(milliseconds: 420));
-    expect(find.bySemanticsLabel('disabled'), findsOneWidget);
-    await hold.moveTo(center + const Offset(0, -88));
     await hold.up();
+    final disabled = find.bySemanticsLabel('disabled');
+    expect(disabled, findsOneWidget);
+    final decoration = find.descendant(
+        of: disabled, matching: find.byType(DecoratedBox));
+    expect(decoration, findsOneWidget);
+    expect((t.widget<DecoratedBox>(decoration).decoration as BoxDecoration).color,
+        isNotNull);
+    await t.tap(disabled);
     expect(selected, 0);
+  });
+
+  test('bar capability filtering removes unavailable secondary actions', () {
+    final all = [
+      entry('copy-pc'),
+      entry('paste-pc'),
+      entry('keyboard'),
+      entry('apps'),
+      entry('compose'),
+      entry('snip'),
+      entry('copy-pad'),
+      entry('more'),
+    ];
+    final filtered = ruangFilterHoldMenuEntries(
+      all,
+      canType: true,
+      canPaste: false,
+      canApps: false,
+      canSnip: false,
+      canCopyPad: false,
+    );
+    expect(filtered.map((item) => item.id),
+        ['copy-pc', 'keyboard', 'compose', 'more']);
   });
 
   testWidgets('empty-body hold does not claim canvas long press or docking drag',

@@ -23,6 +23,29 @@ class RuangHoldMenuEntry {
   final RuangAction action;
 }
 
+/// Applies the capability/state filtering used by the session bar before the
+/// entries reach the radial menu. Unknown entries remain available so callers
+/// can add local actions without changing this contract.
+List<RuangHoldMenuEntry> ruangFilterHoldMenuEntries(
+  Iterable<RuangHoldMenuEntry> entries, {
+  required bool canType,
+  required bool canPaste,
+  required bool canApps,
+  required bool canSnip,
+  required bool canCopyPad,
+}) => [
+      for (final entry in entries)
+        if (switch (entry.id) {
+          'copy-pc' || 'keyboard' || 'compose' => canType,
+          'paste-pc' => canType && canPaste,
+          'apps' => canApps,
+          'snip' => canSnip,
+          'copy-pad' => canCopyPad,
+          _ => true,
+        })
+          entry,
+    ];
+
 /// A local, tap-selected radial menu. Pointer handling belongs to this widget
 /// and its capsule child, so the remote canvas never enters its gesture arena.
 /// A hold starts only on the widget's background and is cancelled by movement

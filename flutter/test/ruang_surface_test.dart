@@ -388,7 +388,7 @@ void main() {
   testWidgets('capsule hold overlay spans the capsule and preserves core gestures',
       (t) async {
     var selected = <String>[];
-    var pins = 0;
+    var pins = 0, docks = 0, canvasLongPress = 0, canvasDrag = 0;
     await t.binding.setSurfaceSize(const Size(834, 700));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final apps = const [
@@ -397,8 +397,12 @@ void main() {
     ];
     await t.pumpWidget(MaterialApp(
       home: Material(
-        child: Center(
-          child: RuangLivingCapsule(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: () => canvasLongPress++,
+          onVerticalDragEnd: (_) => canvasDrag++,
+          child: Center(
+            child: RuangLivingCapsule(
             apps: apps,
             slots: const [
               RuangAppSlot(index: 0, app: RuangApp(token: 'a', label: 'Codex', display: 0)),
@@ -426,9 +430,10 @@ void main() {
             onCompose: () {},
             onControls: () {},
             onCaret: (_, __, ___) {},
-            onDock: (_) {},
+            onDock: (_) => docks++,
             onPin: (_) => pins++,
             onTop: false,
+            ),
           ),
         ),
       ),
@@ -454,7 +459,12 @@ void main() {
 
     await t.longPress(find.byKey(const ValueKey('ruang-app-a')));
     expect(pins, 1);
+    expect(canvasLongPress, 0);
     expect(find.bySemanticsLabel('Copy PC'), findsNothing);
+
+    await t.flingFrom(t.getCenter(empty), const Offset(0, -120), 1000);
+    expect(docks + canvasDrag, 1);
+    expect(canvasLongPress, 0);
 
     expect(t.takeException(), isNull);
   });
