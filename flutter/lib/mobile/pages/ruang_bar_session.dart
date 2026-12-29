@@ -272,22 +272,29 @@ extension _RuangBarSession on _RemotePageState {
     final linkEpoch = _link.epoch;
     final inputEpoch = _nav.inputEpoch;
     late final RuangPresentation target;
-    bool matches() {
-      if (images.ruangTarget != target || target.display != app.display ||
-          target.token != app.token || _link.epoch != linkEpoch ||
-          _nav.inputEpoch != inputEpoch ||
-          gFFI.ffiModel.pi.currentDisplay != app.display || !valid()) {
-        return false;
-      }
-      return !requirePending || identical(_quick.pendingApp, app);
-    }
+    late final RuangPresentationGuard guard;
     target = RuangPresentation(app.display, app.token, () {
-      if (!done.isCompleted && matches()) done.complete(true);
+      if (!done.isCompleted && guard.matches(images.ruangTarget)) {
+        done.complete(true);
+      }
     });
+    guard = RuangPresentationGuard(
+      target: target,
+      token: app.token,
+      display: app.display,
+      linkEpoch: linkEpoch,
+      inputEpoch: inputEpoch,
+      readLinkEpoch: () => _link.epoch,
+      readInputEpoch: () => _nav.inputEpoch,
+      readDisplay: () => gFFI.ffiModel.pi.currentDisplay,
+      pendingMatches: () =>
+          !requirePending || identical(_quick.pendingApp, app),
+      valid: valid,
+    );
     final previous = images.ruangTarget;
     images.ruangTarget = target;
     void refresh() {
-      if (!done.isCompleted && matches()) {
+      if (!done.isCompleted && guard.matches(images.ruangTarget)) {
         sessionRefreshVideo(gFFI.sessionId, gFFI.ffiModel.pi);
       }
     }
@@ -300,15 +307,17 @@ extension _RuangBarSession on _RemotePageState {
       final painted = await done.future.timeout(
         const Duration(seconds: 2), onTimeout: () => false,
       );
-      success = painted && matches();
+      success = painted && guard.matches(images.ruangTarget);
       return success;
     } finally {
       fallback.cancel();
       // A timeout or failed validation may clean up its own target. Never
       // overwrite a newer A -> B -> A target that was installed meanwhile.
-      if (!success && images.ruangTarget == target) {
-        images.ruangTarget = previous;
-      }
+      images.ruangTarget = guard.restoreOnFailure(
+        installed: images.ruangTarget,
+        previous: previous,
+        success: success,
+      );
     }
   }
 }
