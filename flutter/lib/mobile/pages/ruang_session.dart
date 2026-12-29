@@ -22,14 +22,14 @@ extension _RuangSession on _RemotePageState {
       gFFI.ffiModel.pi.isSet.value &&
       !gFFI.ffiModel.waitForFirstImage.value;
   bool get _allowed =>
-      _ready &&
+      _ready && !_shielded &&
       !inputModel.isViewOnly &&
       !inputModel.isViewCamera &&
       inputModel.keyboardPerm &&
       inputModel.keyboardInputAllowed;
   bool get _roomBlocked =>
       _room &&
-      (_localBusy || _restoring || _nav.blocked || _quick.busy || _appFit.busy ||
+      (_shielded || _localBusy || _restoring || _nav.blocked || _quick.busy || _appFit.busy ||
           _png.busy || !_ready);
   int get _caps {
     final value = gFFI.ffiModel.pi.platformAdditions['ruang_caps_v1'];
@@ -64,6 +64,8 @@ extension _RuangSession on _RemotePageState {
   void _save(String key, String value) =>
       unawaited(bind.mainSetLocalOption(key: 'ruang-ipad-$key', value: value));
 
+  String get _glassStyle => _autoGlass ? _meter.tone : _prefs.glass;
+
   void _startRoom() {
     _room = true;
     RuangClipboardMessenger.active = true;
@@ -84,6 +86,8 @@ extension _RuangSession on _RemotePageState {
     _link = RuangLink(
       allowed: () => _room && _allowed,
       capabilities: () => _caps,
+      allowFront: () => _room && !_barPaused && _prefs.enabled('live-apps') &&
+          gFFI.ffiModel.pi.platformAdditions['ruang_front_v1'] == true,
       allowPins:()=>gFFI.ffiModel.pi.platformAdditions['ruang_pins_v1']==true,
       allowSnip: () => _room && _pcCapture && _clipboard &&
           gFFI.ffiModel.pi.platformAdditions['ruang_snip_png_v1']==true,
@@ -161,11 +165,18 @@ extension _RuangSession on _RemotePageState {
       canPreview: () =>
           _allowed &&
           gFFI.ffiModel.permissions['screenshot'] != false &&
-          _quality.allowPreview &&
+          !_ecoPreview && _quality.allowPreview &&
           PrivacyModeState.find(widget.id).value.isEmpty,
       scrollMomentum: _pref('momentum') != 'N',
     )..precisionAssist = _pref('precision') == 'Y';
-    _applyLocalPreferences();
+    RuangNativeBridge.channel.setMethodCallHandler((call) async {
+      if (call.method != 'shieldChanged' || !_room || !mounted || call.arguments is! bool) return;
+      _shielded = call.arguments as bool;
+      final state = WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.inactive;
+      _roomLifecycle(_shielded ? AppLifecycleState.paused : state);
+      _adaptive.pause(_barPaused);
+      _roomUpdate();
+    });
     _png = RuangImagePaste(_link, allowed: () =>
         _room && !_barPaused && _clipboard &&
         gFFI.ffiModel.permissions['screenshot'] != false);
@@ -199,10 +210,25 @@ extension _RuangSession on _RemotePageState {
       displayToken: () =>
           (_link.epoch, _nav.inputEpoch, gFFI.ffiModel.pi.currentDisplay),
     );
+    _roomClock.start();
+    gFFI.imageModel.onRuangPixels = (display, w, h, bgra) {
+      if (!_room || !mounted || _barPaused || gFFI.ffiModel.pi.currentDisplay != display) return;
+      _roomFrames++;
+      final refresh = _autoGlass && _meter.observe(
+        _roomClock.elapsedMicroseconds, w, h, bgra,
+        top: _barOnTop && !_showEdit, reduced: _ecoPreview,
+      );
+      if (refresh || _resumeDelayed) _roomUpdate(() => _resumeDelayed = false);
+    };
     _roomSnapshot = _snapshotRoom();
+    _applyLocalPreferences();
     _roomWorker = ever(gFFI.ffiModel.waitForFirstImage, (bool waiting) {
       if (!_room || !mounted) return;
-      if (waiting) _invalidateRoom();
+      if (waiting) {
+        _invalidateRoom();
+      } else {
+        unawaited(_reloadBar());
+      }
       _roomUpdate();
     });
     if (inputModel.relativeMouseMode.value)
@@ -252,6 +278,9 @@ extension _RuangSession on _RemotePageState {
     _suspendNavigation();
     _typing.cancel(clear: true);
     _link.invalidate();
+    _meter.reset();
+    _resumeDelayed = false;
+    _frontDirty = false;
     _materials.stop();
     _quality.clear();
     _callout=false;
@@ -265,7 +294,9 @@ extension _RuangSession on _RemotePageState {
 
   void _roomLifecycle(AppLifecycleState state) {
     _resumeProbe?.cancel();
-    _barPaused = state != AppLifecycleState.resumed;
+    _barPaused = _shielded || state != AppLifecycleState.resumed;
+    _resumeDelayed = false;
+    _frontRetry?.cancel();
     if (_barPaused) {
       _clearReturn();
       _callout=false;
@@ -274,10 +305,14 @@ extension _RuangSession on _RemotePageState {
     _appFit.pause(_barPaused);
     if (!_barPaused) {
       unawaited(_reloadBar());
-      final epoch = _link.epoch;
-      _resumeProbe = Timer(const Duration(seconds:2),(){
-        if (_room && !_barPaused && _link.epoch==epoch && _quick.apps.isEmpty && _canReadWindows) {
-          unawaited(_reloadBar());
+      final epoch = _link.epoch, before = _roomFrames;
+      if (_ready) sessionRefreshVideo(sessionId, gFFI.ffiModel.pi);
+      _resumeProbe = Timer(const Duration(seconds: 2), () {
+        if (!_room || _barPaused || _link.epoch != epoch || !_ready) return;
+        if (_quick.apps.isEmpty && _canReadWindows) unawaited(_reloadBar());
+        if (_roomFrames == before) {
+          sessionRefreshVideo(sessionId, gFFI.ffiModel.pi);
+          _roomUpdate(() => _resumeDelayed = true);
         }
       });
       return;
@@ -303,6 +338,9 @@ extension _RuangSession on _RemotePageState {
 
   void _endRoom() {
     _room = false;
+    _frontRetry?.cancel();
+    _roomClock.stop();
+    gFFI.imageModel.onRuangPixels = null;
     _roomGeneration++;
     _composeText.clear();
     RuangClipboardMessenger.active = false;
@@ -312,6 +350,7 @@ extension _RuangSession on _RemotePageState {
     _calloutTimer?.cancel();
     _selection.onAssistedRelease=null;
     gFFI.canvasModel.ruangZoomCeiling=null;
+    RuangNativeBridge.channel.setMethodCallHandler(null);
     unawaited(RuangNativeBridge.set('sessionActive',false));
     _clearReturn();
     _quick.dispose();
@@ -488,12 +527,12 @@ extension _RuangSession on _RemotePageState {
 
   String? _chatName(RuangField field) => _quick.labelFor(field.token,
     gFFI.ffiModel.pi.currentDisplay)?.replaceFirst(RegExp(r' [0-9]+$'),'');
-  bool _chatEnabled(RuangField field) => _knownChat(field) && !_chatDisabled.contains(_chatName(field));
+  bool _chatEnabled(RuangField field) => _knownChat(field) && _prefs.chat(_chatName(field));
 
   bool _knownChat(RuangField field) =>
       field.verified && _quick.matches(
         field.token, gFFI.ffiModel.pi.currentDisplay,
-        RegExp(r'^(Claude|Codex|ChatGPT)( [0-9]+)?$'),
+        RegExp(r'^(Claude|Codex|ChatGPT|Chrome|Edge|Cursor|Gemini)( [0-9]+)?$'),
       );
 
   // This is an explicit keyboard shortcut for a verified editor. It never
@@ -900,7 +939,19 @@ void _clearReturn() {
             ),
             if(_ready && _allowed && !blocked && !_showBar.value && !_showGestureHelp && _prefs.enabled('edges'))
               RuangBezel(onLeft:_compose,onRight:_capture ? ()=>_action(RuangAction.cropOnPad):null),
-            if(_callout && showDock && !blocked && !_png.hasImage && !returnBar)
+            if (_resumeDelayed && showDock && !blocked && !_showEdit)
+              Positioned(top:safe.top + (top ? 70 : 10),left:8,right:8,child:Center(
+                child:temporaryStrip(RuangGlass(style:_glassStyle, child:TextButton.icon(
+                  icon:const Icon(Icons.refresh_rounded),
+                  onPressed:(){
+                    if (!_room || !_ready || !_resumeDelayed || _barPaused ||
+                        _roomBlocked || ModalRoute.of(context)?.isCurrent != true) return;
+                    _roomUpdate(() => _resumeDelayed = false);
+                    gFFI.ffiModel.reconnect(gFFI.dialogManager,sessionId,widget.forceRelay ?? false);
+                  },
+                  label:Text(dockLabel('No new frame · Reconnect', 'Gambar belum diperbarui · Sambung lagi')),
+                ))))),
+            if(!_resumeDelayed && _callout && showDock && !blocked && !_png.hasImage && !returnBar)
               Positioned(top:safe.top+(top?70:10),left:8,right:8,child:Center(
                 child:temporaryStrip(RuangSelectionCallout(
                   onCopy:(){_hideCallout();_chord(RuangChord.copy);},

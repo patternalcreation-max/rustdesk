@@ -3,6 +3,11 @@ import UIKit
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private let privacyCurtain = PrivacyCurtain()
+  private let shield = RuangScreenShield()
+
+  func sceneDidDisconnect(_ scene: UIScene) {
+    shield.disconnect()
+  }
 
   func sceneWillResignActive(_ scene: UIScene) {
     privacyCurtain.show(in: window)
@@ -19,6 +24,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   ) {
     (UIApplication.shared.delegate as? AppDelegate)?.sceneWillConnect(
       window: window, launchURL: connectionOptions.urlContexts.first?.url)
+    shield.install(in: window)
     if #available(iOS 17.0, *) {
       window?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
         (window: UIWindow, _: UITraitCollection) in
@@ -28,6 +34,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
 
   func sceneDidBecomeActive(_ scene: UIScene) {
+    shield.refresh()
     privacyCurtain.hide()
     Self.refreshKeyboard(in: window)
   }

@@ -40,8 +40,32 @@ extension _RuangBarSession on _RemotePageState {
 
   bool get _canReadWindows => _canToggleBar;
 
+  // The host answers once per focus change or quiet timeout. A dirty
+  // notification survives a drag or a sheet without interrupting either.
+  Future<void> _listenFront() async {
+    if (_waitingFront || !_room || !mounted || !_link.canFront) return;
+    _frontRetry?.cancel();
+    if (!_canReadWindows) {
+      _frontRetry = Timer(const Duration(milliseconds: 650), _listenFront);
+      return;
+    }
+    _waitingFront = true;
+    final epoch = _link.epoch;
+    if (_frontDirty) {
+      _frontDirty = false;
+      unawaited(_reloadBar());
+    }
+    final reply = await _link.request('front_wait');
+    _waitingFront = false;
+    if (!mounted || !_room || !_link.canFront) return;
+    final valid = epoch == _link.epoch && reply?['ok'] == true;
+    if (valid && reply?['changed'] == true) _frontDirty = true;
+    _frontRetry = Timer(Duration(milliseconds: valid ? 60 : 2500), _listenFront);
+  }
+
   Future<void> _reloadBar() async {
     if (!_canReadWindows) return;
+    if (!_waitingFront && _frontRetry?.isActive != true) unawaited(_listenFront());
     final pending = _readingApps;
     if (pending != null) return pending.future;
     final epoch = _link.epoch, input = _nav.inputEpoch;
@@ -91,7 +115,7 @@ extension _RuangBarSession on _RemotePageState {
       onInteraction:_dockInteraction, onPick:_pickWindow, onAction:_action,
       onTop:_barOnTop, onDock:_dockBar, onControls:_openLive, onCompose:_compose,
       idle:_prefs.enabled('auto-hide') ? _prefs.idle : null,
-      haptics:_prefs.enabled('taptic'),style:_prefs.glass,
+      haptics:_prefs.enabled('taptic'),style:_glassStyle,
       canType:_allowed,canPaste:_clipboard,canApps:_link.supports(2),showKeys:_quickTools,
       favorites:_favorites, onRefresh:()=>unawaited(_reloadBar()),
       onCopy:_clipboard && _link.supports(512) ? ()=>_action(RuangAction.copyToPad):null,

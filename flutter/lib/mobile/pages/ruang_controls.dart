@@ -49,6 +49,15 @@ extension _RuangControls on _RemotePageState {
     _nav.wheelLimit =
         int.parse(_prefs.choice('wheel', const ['5', '15', '22']));
     gFFI.canvasModel.ruangZoomCeiling = _prefs.get('zoom') == '2' ? 2 : 3;
+    _autoGlass = _prefs.glass == 'auto';
+    _ecoPreview = _prefs.get('motion') == 'eco';
+    if (_ecoPreview) _nav.clearPreviews();
+    if (_prefs.enabled('live-apps')) {
+      unawaited(_listenFront());
+    } else {
+      _frontRetry?.cancel();
+      _frontDirty = false;
+    }
     _quality.enable(_prefs.enabled('pause-preview'));
     _nav.scrollMomentum = _prefs.enabled('momentum');
     _nav.precisionAssist = _prefs.enabled('precision');
@@ -60,6 +69,8 @@ extension _RuangControls on _RemotePageState {
     _quickTools = _prefs.enabled('quick-tools');
     _barOnTop = _prefs.enabled('bar-top');
     _favorites = RuangChord.parse(_prefs.get('keys'));
+    unawaited(RuangNativeBridge.set(
+        'protectSharing', _prefs.enabled('protect-sharing')));
     unawaited(RuangNativeBridge.set('sessionActive', true));
     unawaited(
         RuangNativeBridge.set('privacyCurtain', _prefs.enabled('curtain')));
@@ -72,7 +83,7 @@ extension _RuangControls on _RemotePageState {
         builder: (_, __) {
           final d = monitor.data;
           return RuangGlass(
-              style: _prefs.glass,
+              style: _glassStyle,
               radius: 13,
               child: Padding(
                   padding:
@@ -225,7 +236,8 @@ extension _RuangControls on _RemotePageState {
                       enabled: !_stage.busy,
                       title: Text('iPad · ${target.width} × ${target.height}'),
                       subtitle: Text(l(
-                          'Virtual resolution only', 'Hanya resolusi virtual')),
+                          'Virtual resolution only · 20 s rollback if disconnected',
+                          'Resolusi virtual · pemulihan 20 dtk setelah terputus')),
                       onTap: () => resize(() => _stage.apply(target)));
                 }
 
@@ -239,7 +251,7 @@ extension _RuangControls on _RemotePageState {
                         constraints:
                             const BoxConstraints(maxWidth: 410, maxHeight: 680),
                         child: RuangGlass(
-                            style: _prefs.glass,
+                            style: _glassStyle,
                             child: SingleChildScrollView(
                                 padding:
                                     const EdgeInsets.fromLTRB(14, 10, 14, 16),
@@ -319,11 +331,8 @@ extension _RuangControls on _RemotePageState {
                                                       ? null
                                                       : _chatName(field);
                                                   if (name == null) return;
-                                                  if (v) {
-                                                    _chatDisabled.remove(name);
-                                                  } else {
-                                                    _chatDisabled.add(name);
-                                                  }
+                                                  _prefs.save('chat-$name',
+                                                      v ? 'Y' : 'N');
                                                 })),
                                       tool(
                                           Icons.grid_view_rounded,
@@ -414,10 +423,19 @@ extension _RuangControls on _RemotePageState {
                                           'HiDPI · Retina',
                                           l('Requires VDD service · M3',
                                               'Perlu layanan VDD · M3')),
-                                      _unavailable(
-                                          l('Ghost Mode', 'Mode Hantu'),
-                                          l('Unavailable · M4',
-                                              'Tidak tersedia · M4')),
+                                      ListTile(
+                                          leading: const Icon(
+                                              Icons.visibility_off_outlined),
+                                          title: Text(l('Cover iPad now',
+                                              'Tutup tampilan iPad sekarang')),
+                                          subtitle: Text(l(
+                                              'The PC stays connected and visible.',
+                                              'PC tetap terhubung dan terlihat.')),
+                                          onTap: () {
+                                            Navigator.of(ctx).pop();
+                                            unawaited(RuangNativeBridge.set(
+                                                'coverNow', true));
+                                          }),
                                       const Divider(),
                                       tool(
                                           Icons.tune_rounded,
@@ -563,6 +581,10 @@ extension _RuangControls on _RemotePageState {
                                     l('Hide preview in App Switcher',
                                         'Sembunyikan pratinjau di App Switcher')),
                                 toggle(
+                                    'protect-sharing',
+                                    l('Cover session when sharing or recording the iPad screen',
+                                        'Tutupi tampilan saat layar iPad dibagikan atau direkam')),
+                                toggle(
                                     'follow',
                                     l('Follow selected app',
                                         'Ikuti aplikasi pilihan'),
@@ -664,12 +686,41 @@ extension _RuangControls on _RemotePageState {
                                 toggle('callout',
                                     l('Selection actions', 'Aksi seleksi'),
                                     enabled: _assistSelection),
-                                _unavailable(
-                                    'Agent Pulse',
-                                    l('Requires events · M2',
-                                        'Perlu event · M2')),
+                                toggle(
+                                    'live-apps',
+                                    l('Follow active app changes',
+                                        'Ikuti pergantian aplikasi aktif'),
+                                    enabled: gFFI.ffiModel.pi.platformAdditions[
+                                                'ruang_front_v1'] ==
+                                            true &&
+                                        _link.supports(2)),
+                                ExpansionTile(
+                                    title: Text(l('Chat shortcuts on this PC',
+                                        'Pintasan chat di PC ini')),
+                                    children: [
+                                      for (final name in const [
+                                        'Codex',
+                                        'Claude',
+                                        'ChatGPT',
+                                        'Chrome',
+                                        'Edge',
+                                        'Cursor',
+                                        'Gemini'
+                                      ])
+                                        toggle('chat-$name', name,
+                                            enabled: _link.supports(2))
+                                    ]),
                               ]),
                               group(l('Performance', 'Performa'), [
+                                choices(
+                                    'motion',
+                                    l('Previews on this PC',
+                                        'Pratinjau untuk PC ini'),
+                                    {
+                                      'auto': l('Adaptive', 'Adaptif'),
+                                      'eco': l('Off · save battery',
+                                          'Mati · hemat daya'),
+                                    }),
                                 toggle('hud',
                                     l('Session statistics', 'Statistik sesi')),
                                 toggle(
@@ -683,7 +734,7 @@ extension _RuangControls on _RemotePageState {
                               ]),
                               TextButton(
                                   onPressed: () async {
-                                    final reset = await showDialog<bool>(
+                                    final reset = await showDialog<String>(
                                         context: ctx,
                                         builder: (c) => AlertDialog(
                                                 title: Text(l(
@@ -692,19 +743,26 @@ extension _RuangControls on _RemotePageState {
                                                 actions: [
                                                   TextButton(
                                                       onPressed: () =>
-                                                          Navigator.pop(
-                                                              c, false),
+                                                          Navigator.pop(c),
                                                       child: Text(l(
                                                           'Cancel', 'Batal'))),
+                                                  TextButton(
+                                                      onPressed: () =>
+                                                          Navigator.pop(
+                                                              c, 'global'),
+                                                      child: Text(l('iPad only',
+                                                          'iPad saja'))),
                                                   FilledButton(
                                                       onPressed: () =>
                                                           Navigator.pop(
-                                                              c, true),
-                                                      child: Text(l('Reset',
-                                                          'Atur ulang')))
+                                                              c, 'both'),
+                                                      child: Text(l(
+                                                          'iPad and this PC',
+                                                          'iPad dan PC ini')))
                                                 ]));
-                                    if (ctx.mounted && reset == true)
-                                      refresh(_prefs.reset);
+                                    if (ctx.mounted && reset != null)
+                                      refresh(() => _prefs.reset(
+                                          globalOnly: reset == 'global'));
                                   },
                                   child: Text(l('Reset iPad defaults',
                                       'Kembalikan pengaturan awal iPad'))),

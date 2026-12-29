@@ -16,12 +16,14 @@ class RuangLink {
     this.capabilitiesV2,
     this.allowSnip,
     this.allowPins,
+    this.allowFront,
     this.allowStage,
   });
   final bool Function() allowed;
   final int Function() capabilities;
   final int Function()? capabilitiesV2;
-  final bool Function()? allowSnip, allowStage, allowPins;
+  final bool Function()? allowSnip, allowStage, allowPins, allowFront;
+  bool get canFront => supports(2) && allowFront?.call() == true;
   bool get canPin => canSnip && allowPins?.call() == true;
   final pins = RuangPins();
   bool get canResizeStage => supports(64) && allowStage?.call() == true;
@@ -81,6 +83,7 @@ class RuangLink {
     const masks = {
       'focus': 1,
       'windows': 2,
+      'front_wait': 2,
       'activate': 2,
       'arrange': 64,
       'adapt': 128 | 64,
@@ -99,6 +102,7 @@ class RuangLink {
       'stage_resize': 64,
     };
     final pin = const {'snip_pin', 'snip_open', 'snip_clear'}.contains(op);
+    if (op == 'front_wait' && !canFront) return Future.value();
     if (pin && !canPin) return Future.value();
     if (op == 'stage_resize' && !canResizeStage) return Future.value();
     if (op == 'snip_capture' && !canSnip) return Future.value();
@@ -115,15 +119,17 @@ class RuangLink {
     final reply = Completer<RuangReply?>();
     final timer = Timer(
       Duration(
-        milliseconds: op == 'focus'
-            ? 700
-            : op == 'snip_capture' || pin
-                ? 5000
-                : composing || op == 'insert' || op == 'imagepaste'
-                    ? 30000
-                    : op == 'image' || op == 'copy' || op == 'readcopy'
-                        ? 8000
-                        : 2600,
+        milliseconds: op == 'front_wait'
+            ? 27000
+            : op == 'focus'
+                ? 700
+                : op == 'snip_capture' || pin
+                    ? 5000
+                    : composing || op == 'insert' || op == 'imagepaste'
+                        ? 30000
+                        : op == 'image' || op == 'copy' || op == 'readcopy'
+                            ? 8000
+                            : 2600,
       ),
       () => _finish(id, null),
     );
@@ -133,6 +139,7 @@ class RuangLink {
       try {
         if (!supports(mask) ||
             (op == 'stage_resize' && !canResizeStage) ||
+            (op == 'front_wait' && !canFront) ||
             (composing && !canCompose) ||
             (op == 'snip_capture' && !canSnip) ||
             (pin && !canPin)) {

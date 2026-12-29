@@ -1956,6 +1956,7 @@ class VirtualMouseMode with ChangeNotifier {
 class ImageModel with ChangeNotifier {
   ui.Image? _image;
 
+  void Function(int, int, int, Uint8List)? onRuangPixels;
   RuangPresentation? _ruangTarget;
   RuangPresentation? _ruangFrame;
 
@@ -2037,6 +2038,9 @@ class ImageModel with ChangeNotifier {
     if (target != null &&
         (rect == null || rect.width * rect.height * 4 != rgba.length)) {
       return;
+    }
+    if (rect != null) {
+      onRuangPixels?.call(display, rect.width.toInt(), rect.height.toInt(), rgba);
     }
     final image = await img.decodeImageFromPixels(
       rgba,

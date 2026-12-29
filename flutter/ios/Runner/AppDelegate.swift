@@ -37,6 +37,11 @@ import GameController
     
   private func registerRuang(on controller: FlutterViewController) {
     let channel = FlutterMethodChannel(name: "ruang/ipad", binaryMessenger: controller.binaryMessenger)
+    if let host = controller as? RuangFlutterViewController {
+      host.ruang.shieldChanged = { covered in
+        channel.invokeMethod("shieldChanged", arguments: covered)
+      }
+    }
     channel.setMethodCallHandler { [weak controller] call, result in
       if let host = controller as? RuangFlutterViewController,
          host.ruang.accept(call, result: result) { return }

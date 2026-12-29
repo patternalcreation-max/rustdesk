@@ -4,6 +4,8 @@
 mod compose;
 #[path = "ruang_image.rs"]
 mod crop;
+#[path = "ruang_events.rs"]
+mod events;
 #[path = "ruang_focus.rs"]
 mod focus;
 #[path = "ruang_pins.rs"]
@@ -78,6 +80,10 @@ enum Request {
     Focus {
         id: u64,
         field: Option<String>,
+    },
+    #[serde(rename = "front_wait")]
+    FrontWait {
+        id: u64,
     },
     Windows {
         id: u64,
@@ -231,9 +237,10 @@ impl Request {
         }
         let valid = |token: &str| uuid::Uuid::parse_str(token).is_ok();
         let allowed = match &request {
-            Self::Focus { field: None, .. } | Self::Windows { .. } | Self::Foreground { .. } => {
-                true
-            }
+            Self::Focus { field: None, .. }
+            | Self::FrontWait { .. }
+            | Self::Windows { .. }
+            | Self::Foreground { .. } => true,
             Self::Focus {
                 field: Some(token), ..
             }
@@ -347,6 +354,7 @@ impl Request {
     fn header(&self) -> (&'static str, u64) {
         match self {
             Self::Focus { id, .. } => ("focus", *id),
+            Self::FrontWait { id } => ("front_wait", *id),
             Self::Windows { id } => ("windows", *id),
             Self::Activate { id, .. } => ("activate", *id),
             Self::Foreground { id } => ("foreground", *id),
@@ -445,6 +453,7 @@ struct Gate {
     clipboard_epoch: AtomicU64,
     capture_epoch: AtomicU64,
     focus: AtomicU64,
+    front: AtomicU64,
 }
 
 impl Gate {
@@ -473,6 +482,10 @@ impl Gate {
         }
         let clipboard = || self.clipboard_allowed(job);
         match job.request {
+            Request::FrontWait { id } => {
+                self.front.load(Ordering::Acquire) == id
+                    && job.start.elapsed() < Duration::from_secs(26)
+            }
             Request::StageResize { .. } => {
                 self.epoch(&job.request) == job.clipboard_epoch
                     && job.start.elapsed() < DESKTOP_TIMEOUT
@@ -531,6 +544,8 @@ struct Worker {
     gate: Arc<Gate>,
     fast: Arc<SyncSender<Option<Job>>>,
     transfer: Arc<SyncSender<Option<Job>>>,
+    events: Option<Arc<SyncSender<Option<Job>>>>,
+    event_reply: Arc<dyn Fn(Instant, String) -> bool + Send + Sync>,
 }
 
 impl Worker {
@@ -541,7 +556,9 @@ impl Worker {
         Some(Self {
             started: Instant::now(),
             fast: Self::spawn("ruang-fast", gate.clone(), shelf.clone(), reply.clone())?,
-            transfer: Self::spawn("ruang-transfer", gate.clone(), shelf, reply)?,
+            transfer: Self::spawn("ruang-transfer", gate.clone(), shelf, reply.clone())?,
+            events: None,
+            event_reply: reply,
             gate,
         })
     }
@@ -600,6 +617,7 @@ impl Worker {
                         Request::Focus { field, .. } => {
                             focus.probe(&shelf, job.click, field.as_deref(), &current)
                         }
+                        Request::FrontWait { .. } => None,
                         Request::Windows { .. } => shelf.lock().unwrap().list(),
                         Request::Activate { token, .. } => {
                             shelf.lock().unwrap().activate(token, &current)
@@ -783,6 +801,9 @@ impl Drop for Worker {
         self.gate.revoked.store(true, Ordering::Release);
         // Wake an idle receiver even if there are markers behind a slow input
         // event. A full queue already wakes the worker and it observes revoked.
+        if let Some(tx) = &self.events {
+            let _ = tx.try_send(None);
+        }
         let _ = self.fast.try_send(None);
         let _ = self.transfer.try_send(None);
     }
@@ -828,7 +849,7 @@ impl Host {
         if self.worker.is_none() {
             self.worker = Worker::start(reply);
         }
-        let worker = self.worker.as_ref()?;
+        let worker = self.worker.as_mut()?;
         let focus = if matches!(
             request,
             Request::Focus { .. }
@@ -846,7 +867,13 @@ impl Host {
             0
         };
         // A read-only poll must not invalidate the click currently being probed.
-        let sender = if request.poll() {
+        let sender = if let Request::FrontWait { id } = request {
+            if worker.events.is_none() {
+                worker.events = events::start(worker.gate.clone(), worker.event_reply.clone());
+            }
+            worker.gate.front.store(id, Ordering::Release);
+            worker.events.as_ref()?
+        } else if request.poll() {
             &worker.fast
         } else {
             worker.gate.focus.store(focus, Ordering::Release);
@@ -1073,6 +1100,26 @@ mod tests {
         assert!(gate.valid(&marker.job));
         host.invalidate_captures();
         assert!(!gate.valid(&marker.job));
+    }
+
+    #[test]
+    fn ruang_foreground_one_shot_never_cancels_an_active_paste() {
+        let mut host = Host::default();
+        let active = host
+            .request(r#"{"op":"copy","id":1}"#, true, |_, _| false)
+            .unwrap();
+        let watch = host
+            .request(r#"{"op":"front_wait","id":2}"#, true, |_, _| false)
+            .unwrap();
+        let gate = &host.worker.as_ref().unwrap().gate;
+        assert!(gate.valid(&active.job));
+        assert!(gate.valid(&watch.job));
+        let _next = host
+            .request(r#"{"op":"front_wait","id":3}"#, true, |_, _| false)
+            .unwrap();
+        assert!(!host.worker.as_ref().unwrap().gate.valid(&watch.job));
+        assert!(host.worker.as_ref().unwrap().gate.valid(&active.job));
+        assert!(Request::parse(r#"{"op":"front_wait","id":4,"keys":true}"#, 0).is_none());
     }
 
     #[test]

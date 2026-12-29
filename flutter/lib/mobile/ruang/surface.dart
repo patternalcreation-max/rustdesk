@@ -7,15 +7,20 @@ import '../widgets/adaptive_display.dart';
 
 class RuangPreferences {
   RuangPreferences(this.read, this.write);
+  static bool perPeer(String key) =>
+      key == 'restore-pc' || key == 'motion' || key.startsWith('chat-');
   factory RuangPreferences.forPeer(
-    String id, String Function(String) read, void Function(String, String) write,
+    String id,
+    String Function(String) read,
+    void Function(String, String) write,
     String Function(String, String) readPeer,
     void Function(String, String, String) writePeer,
-  ) => RuangPreferences(
-    (key) => key == 'restore-pc' ? readPeer(id, key) : read(key),
-    (key, value) => key == 'restore-pc'
-        ? writePeer(id, key, value) : write(key, value),
-  );
+  ) =>
+      RuangPreferences(
+        (key) => perPeer(key) ? readPeer(id, key) : read(key),
+        (key, value) =>
+            perPeer(key) ? writePeer(id, key, value) : write(key, value),
+      );
   final String Function(String) read;
   final void Function(String, String) write;
   final _local = <String, String>{};
@@ -25,9 +30,19 @@ class RuangPreferences {
     'glass': 'auto',
     'taptic': 'Y',
     'curtain': 'Y',
+    'protect-sharing': 'N',
     'hud': 'N',
     'auto-compose': 'Y',
     'restore-pc': 'Y',
+    'motion': 'auto',
+    'live-apps': 'Y',
+    'chat-Codex': 'Y',
+    'chat-Claude': 'Y',
+    'chat-ChatGPT': 'Y',
+    'chat-Edge': 'N',
+    'chat-Chrome': 'N',
+    'chat-Cursor': 'N',
+    'chat-Gemini': 'N',
     'crop-pad': 'Y',
     'smooth-scroll': 'Y',
     'momentum': 'Y',
@@ -69,19 +84,29 @@ class RuangPreferences {
     write(k, v);
   }
 
-  void reset() {
-    defaults.forEach(save);
+  bool chat(String? name) =>
+      defaults.containsKey('chat-$name') && enabled('chat-$name');
+  void reset({bool globalOnly = false}) {
+    defaults.forEach((k, v) {
+      if (!globalOnly || !perPeer(k)) save(k, v);
+    });
   }
 }
 
 typedef RuangRoomSnapshot = ({
-  Object identity, String geometry, bool allowed, bool clipboard, int caps,
+  Object identity,
+  String geometry,
+  bool allowed,
+  bool clipboard,
+  int caps,
 });
 
 extension RuangRoomAccess on RuangRoomSnapshot {
   bool losesAccess(RuangRoomSnapshot next) =>
-      identity != next.identity || (allowed && !next.allowed) ||
-      (clipboard && !next.clipboard) || (caps & ~next.caps) != 0;
+      identity != next.identity ||
+      (allowed && !next.allowed) ||
+      (clipboard && !next.clipboard) ||
+      (caps & ~next.caps) != 0;
 }
 
 enum SurfaceMode { reading, active, typing, composer, controls, overview, snip }
@@ -145,7 +170,8 @@ class RuangVirtualStage {
   bool busy = false;
   bool get canRestore {
     final current = monitor();
-    return current != null && scope?.call() == _owner &&
+    return current != null &&
+        scope?.call() == _owner &&
         current.virtual &&
         current.current == _owned &&
         _original?.matches(current) == true;
@@ -166,15 +192,18 @@ class RuangVirtualStage {
     busy = true;
     try {
       try {
-        await request(before.index, target).timeout(const Duration(milliseconds: 2600));
+        await request(before.index, target)
+            .timeout(const Duration(milliseconds: 2600));
       } on Exception {
         // A geometry event can invalidate the link before its receipt arrives.
         // Only an observed target in this same scope can confirm the resize.
       }
       for (int n = 0; n <= 30; n++) {
         final now = monitor();
-        if (now == null || scope?.call() != owner ||
-            !now.virtual || !before.matches(now)) return false;
+        if (now == null ||
+            scope?.call() != owner ||
+            !now.virtual ||
+            !before.matches(now)) return false;
         if (now.current == target) {
           _owned = target == original.current ? null : target;
           _original = _owned == null ? null : original;

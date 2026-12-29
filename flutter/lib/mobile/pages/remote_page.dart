@@ -37,6 +37,7 @@ import '../../models/tablet_viewport.dart' show RuangView;
 import '../widgets/ruang_link.dart';
 import '../widgets/ruang_app_fit.dart';
 import '../ruang/surface.dart';
+import '../ruang/performance.dart';
 import '../ruang/canvas.dart';
 import '../ruang/local_clipboard.dart';
 import '../ruang/capsule.dart';
@@ -188,7 +189,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _fitChosen = false, _canResize = false;
   Completer<void>? _readingApps;
   int _roomGeneration = 0;
-  bool _barPaused = false;
+  bool _barPaused = false, _shielded = false;
   bool _barOnTop = false;
   bool _checkingChatKey = false;
   bool _restoring = false;
@@ -226,7 +227,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Timer? _resumeProbe, _calloutTimer;
   bool _callout = false;
   VoidCallback? _closeLocal;
-  final _chatDisabled=<String>{};
+  final _meter = RuangFrameMeter();
+  final _roomClock = Stopwatch();
+  bool _waitingFront = false, _frontDirty = false, _resumeDelayed = false;
+  bool _ecoPreview = false, _autoGlass = true;
+  int _roomFrames = 0;
+  Timer? _frontRetry;
   String? _autoComposedField;
   final _localShield = RuangLocalShield();
   Timer? _barRelease, _lastPickTimer, _afterPasteTimer;
@@ -432,7 +438,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (isIOS && state != AppLifecycleState.resumed) _glide.stop();
     if (_room) _roomLifecycle(state);
-    if (isMobile) _adaptive.pause(state != AppLifecycleState.resumed);
+    if (isMobile) _adaptive.pause((_room && _shielded) || state != AppLifecycleState.resumed);
     if (!_room && state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }
