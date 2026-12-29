@@ -200,6 +200,7 @@ extension _RuangBarSession on _RemotePageState {
     bool valid() =>
         _room && !_barPaused && _allowed &&
         _link.epoch == epoch && _nav.inputEpoch == input &&
+        identical(_quick.pendingApp, app) &&
         _quick.pending == app.token &&
         gFFI.ffiModel.pi.currentDisplay == app.display;
     var shown = false;
@@ -235,7 +236,7 @@ extension _RuangBarSession on _RemotePageState {
           _adaptive.mode != FitMode.resolution)) {
         _showFittedWindow(bounds);
       }
-      shown = await _waitForWindow(app.display, valid);
+      shown = await _waitForWindow(app, valid);
       if (!shown && valid()) _nav.openApps();
     } finally {
       if (_room && _link.epoch == epoch) {
@@ -254,16 +255,39 @@ extension _RuangBarSession on _RemotePageState {
 
   // An activation acknowledgement alone is not a displayed frame. Require
   // a fresh decode and paint before allowing input through to the desktop.
-  Future<bool> _waitForWindow(int display, bool Function() valid) async {
+  Future<bool> _waitForWindow(RuangApp app, bool Function() valid) async {
+    return _waitForPresentation(app, valid, requirePending: true);
+  }
+
+  // A foreground app activated by the editor path has no shelf pending item,
+  // but it still needs the same decoded-and-painted frame barrier.
+  Future<bool> _waitForDisplay(RuangApp app, bool Function() valid) async {
+    return _waitForPresentation(app, valid, requirePending: false);
+  }
+
+  Future<bool> _waitForPresentation(
+      RuangApp app, bool Function() valid, {required bool requirePending}) async {
     final images = gFFI.imageModel;
     final done = Completer<bool>();
-    final target = RuangPresentation(display, () {
-      if (!done.isCompleted) done.complete(true);
+    final linkEpoch = _link.epoch;
+    final inputEpoch = _nav.inputEpoch;
+    late final RuangPresentation target;
+    bool matches() {
+      if (images.ruangTarget != target || target.display != app.display ||
+          target.token != app.token || _link.epoch != linkEpoch ||
+          _nav.inputEpoch != inputEpoch ||
+          gFFI.ffiModel.pi.currentDisplay != app.display || !valid()) {
+        return false;
+      }
+      return !requirePending || identical(_quick.pendingApp, app);
+    }
+    target = RuangPresentation(app.display, app.token, () {
+      if (!done.isCompleted && matches()) done.complete(true);
     });
     final previous = images.ruangTarget;
     images.ruangTarget = target;
     void refresh() {
-      if (valid() && images.ruangTarget == target && !done.isCompleted) {
+      if (!done.isCompleted && matches()) {
         sessionRefreshVideo(gFFI.sessionId, gFFI.ffiModel.pi);
       }
     }
@@ -271,15 +295,19 @@ extension _RuangBarSession on _RemotePageState {
     // request as a safety net for hosts that acknowledge the switch late.
     WidgetsBinding.instance.addPostFrameCallback((_) => refresh());
     final fallback = Timer(const Duration(milliseconds: 160), refresh);
+    var success = false;
     try {
       final painted = await done.future.timeout(
         const Duration(seconds: 2), onTimeout: () => false,
       );
-      return painted && valid() && images.ruangTarget == target;
+      success = painted && matches();
+      return success;
     } finally {
       fallback.cancel();
-      if (images.ruangTarget == target && previous == null) {
-        images.ruangTarget = null;
+      // A timeout or failed validation may clean up its own target. Never
+      // overwrite a newer A -> B -> A target that was installed meanwhile.
+      if (!success && images.ruangTarget == target) {
+        images.ruangTarget = previous;
       }
     }
   }

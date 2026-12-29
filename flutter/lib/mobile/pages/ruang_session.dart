@@ -1189,7 +1189,8 @@ void _clearReturn() {
     }
     if (target == current) {
       if (fit) _showFittedWindow(rect);
-      if (!await _waitForWindow(target, valid)) {
+      final app = RuangApp(token: token, label: '', display: target);
+      if (!await _waitForDisplay(app, valid)) {
         if (valid() && !fromShelf) _nav.openApps();
         return null;
       }

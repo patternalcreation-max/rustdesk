@@ -4,9 +4,10 @@ import 'package:flutter/widgets.dart';
 /// runs after the image child, so a decoded frame or an offstage build alone
 /// cannot enable remote input.
 class RuangPresentation extends CustomPainter {
-  RuangPresentation(this.display, this.present);
+  RuangPresentation(this.display, this.token, this.present);
 
   final int display;
+  final String token;
   final VoidCallback present;
   bool _scheduled = false;
 

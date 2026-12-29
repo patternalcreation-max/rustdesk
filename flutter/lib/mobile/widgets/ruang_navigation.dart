@@ -351,7 +351,7 @@ class RuangNavigation extends ChangeNotifier {
     _canvas.clearRuangView();
     _startTimeout();
     late final RuangPresentation target;
-    target = RuangPresentation(index, () {
+    target = RuangPresentation(index, 'display:$index', () {
       if (_disposed ||
           _ffi.closed ||
           _target != index ||
