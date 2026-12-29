@@ -6,6 +6,11 @@ import 'package:uuid/uuid.dart';
 
 typedef RuangReply = Map<String, dynamic>;
 
+/// Session boundaries that scope a verified focus response. The link epoch is
+/// read directly from [RuangLink], while navigation and display ownership are
+/// supplied by the active session.
+typedef RuangFocusContext = ({int inputEpoch, int display});
+
 /// Links UI requests to one live RustDesk session. Never replay a timed-out
 /// click, instruction or window selection on another connection.
 class RuangLink {
@@ -344,6 +349,16 @@ class RuangField {
   }
 }
 
+/// Whether a local field tap may open the Ruang keyboard. The caller still
+/// owns session, preview, and access checks around this small policy gate.
+bool ruangShouldShowKeyboard({
+  required RuangField field,
+  required bool external,
+  required bool autoKeyboard,
+  required bool previewActive,
+}) =>
+    autoKeyboard && !external && !previewActive && field.canShowKeyboard;
+
 /// A click may launch an async UIA probe. Only the latest deliberate click
 /// can affect the on-screen keyboard, even if iOS returns hardware state late.
 class RuangTyping {
@@ -352,11 +367,27 @@ class RuangTyping {
     required this.hardware,
     required this.ready,
     required this.onFocus,
+    this.context,
+    this.nowMicros,
   });
   final RuangLink link;
   final Future<bool> Function() hardware;
   final bool Function() ready;
   final void Function(RuangField field, bool external) onFocus;
+  final RuangFocusContext Function()? context;
+  final int Function()? nowMicros;
+  static const _leaseTtlMicros = 350000;
+  final _clock = Stopwatch()..start();
+  int _lastMicros = 0;
+  int _leaseGeneration = 0;
+  ({
+    String field,
+    String token,
+    int linkEpoch,
+    int inputEpoch,
+    int display,
+    int expiresMicros,
+  })? _lease;
   int _serial = 0;
   RuangField? current;
   RuangField? bookmark;
@@ -382,18 +413,79 @@ class RuangTyping {
 
   void cancel({bool clear = false}) {
     _serial++;
+    invalidateLease();
     current = null;
     if (clear) bookmark = null;
   }
 
   void dismiss() {
     _serial++;
+    invalidateLease();
+  }
+
+  /// Drop only the verified-focus lease. The current field and bookmark stay
+  /// available for the caller's existing safety checks.
+  void invalidateLease() {
+    _leaseGeneration++;
+    _lease = null;
+  }
+
+  int _now() {
+    final value = nowMicros?.call() ?? _clock.elapsedMicroseconds;
+    // Production uses Stopwatch, and the test hook is expected to be
+    // monotonic. Clamping protects a lease if a test clock or platform bridge
+    // briefly reports an older sample.
+    if (value > _lastMicros) _lastMicros = value;
+    return _lastMicros;
+  }
+
+  RuangFocusContext _focusContext() =>
+      context?.call() ?? (inputEpoch: 0, display: 0);
+
+  bool _sameContext(RuangFocusContext a, RuangFocusContext b) =>
+      a.inputEpoch == b.inputEpoch && a.display == b.display;
+
+  bool _leaseMatches(RuangField field, RuangFocusContext focus) {
+    final lease = _lease;
+    return lease != null &&
+        lease.field == field.field &&
+        lease.token == field.token &&
+        lease.linkEpoch == link.epoch &&
+        lease.inputEpoch == focus.inputEpoch &&
+        lease.display == focus.display &&
+        _now() < lease.expiresMicros;
+  }
+
+  void _renewLease(
+    RuangField field,
+    RuangFocusContext focus,
+    int generation,
+    int serial,
+    int epoch,
+  ) {
+    if (generation != _leaseGeneration ||
+        serial != _serial ||
+        epoch != link.epoch ||
+        (current != null && !identical(field, current)) ||
+        !field.verified ||
+        !_sameContext(focus, _focusContext())) return;
+    final now = _now();
+    _lease = (
+      field: field.field!,
+      token: field.token!,
+      linkEpoch: epoch,
+      inputEpoch: focus.inputEpoch,
+      display: focus.display,
+      expiresMicros: now + _leaseTtlMicros,
+    );
   }
 
   Future<void> click() async {
     cancel();
     if (!ready() || !link.supports(1)) return;
     final serial = _serial, epoch = link.epoch;
+    final focus = _focusContext();
+    final generation = _leaseGeneration;
     final keyboard = _hardwareAttached();
     final result = await link.request('focus');
     final external = await keyboard;
@@ -401,11 +493,13 @@ class RuangTyping {
         serial != _serial ||
         epoch != link.epoch ||
         !ready() ||
-        !link.supports(1)) return;
+        !link.supports(1) ||
+        !_sameContext(focus, _focusContext())) return;
     final target = RuangField(result);
     current = target;
     if (target.verified) bookmark = target;
     if (target.state == 'protected' || target.keyboardOnly) bookmark = null;
+    _renewLease(target, focus, generation, serial, epoch);
     onFocus(target, external);
   }
 
@@ -419,17 +513,27 @@ class RuangTyping {
   }
 
   Future<bool> stillFocused(RuangField? previous) async {
-    if (previous == null || !previous.verified || !link.supports(1))
+    if (previous == null ||
+        !previous.verified ||
+        (current != null && !identical(previous, current)) ||
+        !link.supports(1))
       return false;
+    final focus = _focusContext();
+    if (_leaseMatches(previous, focus)) return true;
     final serial = _serial, epoch = link.epoch;
+    final generation = ++_leaseGeneration;
     final result = await link.request('focus', {'field': previous.field});
     if (result == null ||
         serial != _serial ||
         epoch != link.epoch ||
-        !link.supports(1)) return false;
+        !link.supports(1) ||
+        !_sameContext(focus, _focusContext()) ||
+        (current != null && !identical(previous, current))) return false;
     final now = RuangField(result);
-    return now.verified &&
+    final matched = now.verified &&
         now.field == previous.field &&
         now.token == previous.token;
+    if (matched) _renewLease(previous, focus, generation, serial, epoch);
+    return matched;
   }
 }

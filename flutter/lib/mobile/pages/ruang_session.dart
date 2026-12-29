@@ -144,7 +144,10 @@ extension _RuangSession on _RemotePageState {
       visible: (rect) => _display(rect) == gFFI.ffiModel.pi.currentDisplay,
       present: _showFittedWindow,
       onFailure: _fitUnavailable,
-      onForeground: _quick.foreground,
+      onForeground: (token) {
+        _typing.invalidateLease();
+        _quick.foreground(token);
+      },
     );
     final saved = bind.mainGetPeerFlutterOptionSync(
       id: widget.id,
@@ -162,6 +165,10 @@ extension _RuangSession on _RemotePageState {
     _quality = RuangQuality(gFFI);
     _typing = RuangTyping(
       _link,
+      context: () => (
+        inputEpoch: _nav.inputEpoch,
+        display: gFFI.ffiModel.pi.currentDisplay,
+      ),
       hardware: () async =>
           await const MethodChannel(
             'ruang/ipad',
@@ -194,6 +201,7 @@ extension _RuangSession on _RemotePageState {
           PrivacyModeState.find(widget.id).value.isEmpty,
       scrollMomentum: _pref('momentum') != 'N',
     )..precisionAssist = _pref('precision') == 'Y';
+    _roomDisplay = gFFI.ffiModel.pi.currentDisplay;
     RuangNativeBridge.channel.setMethodCallHandler((call) async {
       if (call.method != 'shieldChanged' || !_room || !mounted || call.arguments is! bool) return;
       _shielded = call.arguments as bool;
@@ -275,18 +283,26 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _checkRoom() {
+    final display = gFFI.ffiModel.pi.currentDisplay;
+    if (_roomDisplay != display) {
+      _roomDisplay = display;
+      _typing.invalidateLease();
+    }
     if (_png.hasImage && !_png.available) _png.clear();
     final previous = _roomSnapshot;
     final next = _roomSnapshot = _snapshotRoom();
     if (previous.losesAccess(next)) {
+      _typing.invalidateLease();
       _invalidateRoom();
     } else if (previous.geometry != next.geometry) {
+      _typing.invalidateLease();
       _invalidateRoom(geometryOnly: true);
     }
   }
 
   void _suspendNavigation() {
     if (!_room) return;
+    _typing.invalidateLease();
     _glide.stop();
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
@@ -297,6 +313,7 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _invalidateRoom({bool geometryOnly = false}) {
+    _typing.invalidateLease();
     _clearReturn();
     _png.clear();
     _quick.clear();
@@ -309,6 +326,7 @@ extension _RuangSession on _RemotePageState {
     _suspendNavigation();
     _typing.cancel(clear: true);
     _link.invalidate();
+    _typing.invalidateLease();
     _meter.reset();
     _resumeDelayed = false;
     _frontDirty = false;
@@ -359,6 +377,7 @@ extension _RuangSession on _RemotePageState {
       _closeLocal?.call();
       _materials.stop();
       _link.invalidate();
+      _typing.invalidateLease();
       _afterPresentation = null;
       _nav.clearPreviews();
       _typing.cancel(clear: true);
@@ -457,7 +476,11 @@ extension _RuangSession on _RemotePageState {
       _compose();
     } else if (_roomKeyboardVisible) {
       c.revealRuangCaret();
-    } else if (!_png.hasImage && !external && _autoKeyboard && field.canShowKeyboard) {
+    } else if (!_png.hasImage && ruangShouldShowKeyboard(
+        field: field,
+        external: external,
+        autoKeyboard: _autoKeyboard,
+        previewActive: _png.hasImage)) {
       _showRoomKeyboard();
     }
   }
@@ -1110,6 +1133,9 @@ void _clearReturn() {
   }
 
   Future<int?> _activateApp(String token, {int? display}) async {
+    // An activation changes the host foreground and may move to another
+    // monitor. Any verified field lease must be rechecked afterwards.
+    _typing.invalidateLease();
     final epoch = _nav.inputEpoch;
     final generation = _link.epoch;
     final current = gFFI.ffiModel.pi.currentDisplay;
@@ -1170,6 +1196,7 @@ void _clearReturn() {
         if (valid() && !fromShelf) _nav.openApps();
         return null;
       }
+      _typing.invalidateLease();
       _quick.foreground(token);
     } else if (fit) {
       _afterPresentation = (index) {

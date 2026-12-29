@@ -8,6 +8,7 @@ void main() {
   late RuangTyping typing;
   late bool allowed, hardware;
   late int caps;
+  late int now, inputEpoch, display;
   late List<RuangReply> sent;
   late List<String> effects;
   setUp(() {
@@ -16,6 +17,9 @@ void main() {
     allowed = true;
     hardware = false;
     caps = 67;
+    now = 0;
+    inputEpoch = 0;
+    display = 0;
     link = RuangLink(
       allowed: () => allowed,
       capabilities: () => caps,
@@ -27,6 +31,8 @@ void main() {
       link,
       ready: () => allowed,
       hardware: () async => hardware,
+      context: () => (inputEpoch: inputEpoch, display: display),
+      nowMicros: () => now,
       onFocus: (f, physical) => effects.add(physical ? 'physical' : f.state),
     );
   });
@@ -133,6 +139,7 @@ void main() {
       final a = typing.click();
       answer(0);
       await a;
+      typing.invalidateLease();
       final b = typing.stillFocused(typing.bookmark);
       answer(1, field: 'B');
       answer(1);
@@ -142,6 +149,108 @@ void main() {
       expect(await c, true);
     },
   );
+  test('verified focus lease is exact at its 350 ms boundary', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+
+    now = 349999;
+    expect(await typing.stillFocused(field), isTrue);
+    expect(sent, hasLength(1));
+
+    now = 350000;
+    final exact = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    answer(1);
+    expect(await exact, isTrue);
+    expect(sent, hasLength(2));
+
+    now = 700001;
+    final after = typing.stillFocused(field);
+    expect(sent, hasLength(3));
+    answer(2);
+    expect(await after, isTrue);
+  });
+  test('lease context changes force a fresh focus response', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    expect(await typing.stillFocused(field), isTrue);
+    expect(sent, hasLength(1));
+
+    inputEpoch = 1;
+    final navigation = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    answer(1);
+    expect(await navigation, isTrue);
+
+    display = 1;
+    final monitor = typing.stillFocused(field);
+    expect(sent, hasLength(3));
+    answer(2);
+    expect(await monitor, isTrue);
+  });
+  test('return-to-input can recheck a bookmarked field after navigation cancel',
+      () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    typing.cancel();
+    typing.bookmark = field;
+    final check = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    answer(1);
+    expect(await check, isTrue);
+  });
+  test('stale responses cannot renew a lease after click or dismiss', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+
+    typing.invalidateLease();
+    final afterClick = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    final newerClick = typing.click();
+    expect(sent, hasLength(3));
+    answer(1);
+    answer(2);
+    await Future.wait([afterClick, newerClick]);
+    expect(effects, hasLength(2));
+
+    typing.invalidateLease();
+    final afterDismiss = typing.stillFocused(typing.current);
+    expect(sent, hasLength(4));
+    typing.dismiss();
+    answer(3);
+    expect(await afterDismiss, isFalse);
+    expect(await typing.stillFocused(typing.current), isFalse);
+  });
+  test('explicit boundary invalidation drops only the verified lease',
+      () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+    for (final boundary in [
+      'app activation',
+      'foreground change',
+      'navigation suspension',
+      'access block',
+      'link epoch change',
+      'display change',
+    ]) {
+      typing.invalidateLease();
+      final check = typing.stillFocused(field);
+      expect(sent.length, greaterThan(1), reason: boundary);
+      answer(sent.length - 1);
+      expect(await check, isTrue, reason: boundary);
+    }
+    expect(typing.current, same(field));
+  });
   test(
     'Validated keyboard-only edits cannot authorize draft insertion',
     () async {

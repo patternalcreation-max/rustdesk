@@ -192,6 +192,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Completer<void>? _readingApps;
   int _roomGeneration = 0;
   bool _barPaused = false, _shielded = false;
+  int _roomDisplay = -1;
   bool _barOnTop = false;
   bool _checkingChatKey = false;
   bool _restoring = false;

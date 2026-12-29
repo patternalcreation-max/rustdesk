@@ -24,6 +24,77 @@ void main() {
     expect(before.losesAccess(snapshot('1920x1080', clipboard: false)), isTrue);
   });
 
+  testWidgets('auto-keyboard policy covers local, repeated and blocked taps',
+      (t) async {
+    var requests = 0;
+    var external = false;
+    var autoKeyboard = true;
+    var preview = false;
+    var keyboardVisible = false;
+    final local = RuangField({
+      'token': 'window',
+      'field': 'editor',
+      'state': 'editable',
+    });
+    final protected = RuangField({
+      'token': 'window',
+      'field': 'password',
+      'state': 'protected',
+    });
+    Widget scene(RuangField field) => MaterialApp(
+          home: Material(
+            child: GestureDetector(
+              key: const Key('ruang-field-tap'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (ruangShouldShowKeyboard(
+                  field: field,
+                  external: external,
+                  autoKeyboard: autoKeyboard,
+                  previewActive: preview,
+                )) {
+                  // A hidden iPad keyboard still receives a fresh request on a
+                  // repeated local tap.
+                  keyboardVisible = true;
+                  requests++;
+                }
+              },
+              child: const SizedBox.expand(),
+            ),
+          ),
+        );
+
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 1);
+    keyboardVisible = false;
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 2);
+    expect(keyboardVisible, isTrue);
+
+    external = true;
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 2);
+
+    external = false;
+    preview = true;
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 2);
+
+    preview = false;
+    autoKeyboard = false;
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 2);
+
+    autoKeyboard = true;
+    await t.pumpWidget(scene(protected));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 2);
+  });
+
   testWidgets('Stage waits for a late receipt within the link timeout', (t) async {
     var current = (width: 1920, height: 1080);
     final stage = RuangVirtualStage(
