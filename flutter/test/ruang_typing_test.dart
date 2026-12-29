@@ -160,17 +160,17 @@ void main() {
       'field': field.field,
       'token': 'other-window',
     });
-    expect(await typing.stillFocused(otherToken), isFalse);
+    expect(await typing.stillFocused(field), isTrue);
     expect(sent, hasLength(1));
-
     typing.invalidateLease();
-    final pending = typing.stillFocused(field);
+    typing.current = otherToken;
+    final pending = typing.stillFocused(otherToken);
     expect(sent, hasLength(2));
-    answer(1, token: 'other-window');
+    answer(1, token: 'W');
     expect(await pending, isFalse);
-    final fresh = typing.stillFocused(field);
+    final fresh = typing.stillFocused(otherToken);
     expect(sent, hasLength(3));
-    answer(2);
+    answer(2, token: 'other-window');
     expect(await fresh, isTrue);
   });
   test('link epoch mismatch rejects a pending focus response', () async {
@@ -195,11 +195,15 @@ void main() {
     answer(0);
     await click;
     final field = typing.current!;
-    now = 200000;
-    expect(await typing.stillFocused(field), isTrue);
+    now = 400001;
+    final expired = typing.stillFocused(field);
+    expect(sent, hasLength(2));
     now = 100000;
+    answer(1);
+    expect(await expired, isTrue);
+    now = 700000;
     expect(await typing.stillFocused(field), isTrue);
-    expect(sent, hasLength(1));
+    expect(sent, hasLength(2));
   });
   test('verified focus lease is exact at its 350 ms boundary', () async {
     final click = typing.click();
