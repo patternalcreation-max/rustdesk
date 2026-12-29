@@ -135,6 +135,27 @@ class RuangIdleCover {
   }
 }
 
+/// A screen cover or an open keyboard menu blocks local actions. Only
+/// changes in remote grants and session identity invalidate private drafts.
+class RuangInputAccess {
+  const RuangInputAccess({required this.granted, required this.blocked});
+  final bool granted, blocked;
+  bool get canSend => granted && !blocked;
+
+  RuangRoomSnapshot snapshot({
+    required Object identity,
+    required bool clipboard,
+    required int caps,
+    required String geometry,
+  }) => (
+    identity: identity,
+    geometry: geometry,
+    allowed: granted,
+    clipboard: granted && clipboard,
+    caps: caps,
+  );
+}
+
 typedef RuangRoomSnapshot = ({
   Object identity,
   String geometry,

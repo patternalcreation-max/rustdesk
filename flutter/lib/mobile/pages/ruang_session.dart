@@ -21,12 +21,12 @@ extension _RuangSession on _RemotePageState {
       gFFI.ffiModel.isPeerWindows &&
       gFFI.ffiModel.pi.isSet.value &&
       !gFFI.ffiModel.waitForFirstImage.value;
-  bool get _allowed =>
-      _ready && !_shielded &&
-      !inputModel.isViewOnly &&
-      !inputModel.isViewCamera &&
-      inputModel.keyboardPerm &&
-      inputModel.keyboardInputAllowed;
+  RuangInputAccess get _inputAccess => RuangInputAccess(
+    granted: _ready && !inputModel.isViewOnly && !inputModel.isViewCamera &&
+        inputModel.keyboardPerm,
+    blocked: _shielded || !inputModel.keyboardInputAllowed,
+  );
+  bool get _allowed => _inputAccess.canSend;
   bool get _roomBlocked =>
       _room &&
       (_shielded || _localBusy || _restoring || _nav.blocked || _quick.busy || _appFit.busy ||
@@ -36,8 +36,8 @@ extension _RuangSession on _RemotePageState {
     return value is int && value >= 0 ? value : 0;
   }
 
-  bool get _clipboard =>
-      _allowed &&
+  bool get _clipboard => _allowed && _clipboardGranted;
+  bool get _clipboardGranted =>
       gFFI.ffiModel.permissions['clipboard'] != false &&
       !bind.sessionGetToggleOptionSync(
         sessionId: sessionId,
@@ -259,11 +259,16 @@ extension _RuangSession on _RemotePageState {
     unawaited(_reloadBar());
   }
 
-  RuangRoomSnapshot _snapshotRoom() => (
-    identity: (widget.id, sessionId), allowed: _allowed, clipboard: _clipboard, caps: _caps,
-    geometry: gFFI.ffiModel.pi.displays
-        .map((d) => [d.x, d.y, d.width, d.height].join(',')).join('/'),
-  );
+  RuangRoomSnapshot _snapshotRoom() {
+    final access = _inputAccess;
+    return access.snapshot(
+      identity: (widget.id, sessionId),
+      clipboard: access.granted && _clipboardGranted,
+      caps: _caps,
+      geometry: gFFI.ffiModel.pi.displays
+          .map((d) => [d.x, d.y, d.width, d.height].join(',')).join('/'),
+    );
+  }
 
   void _checkRoom() {
     if (_png.hasImage && !_png.available) _png.clear();

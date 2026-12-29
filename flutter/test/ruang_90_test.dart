@@ -7,6 +7,30 @@ import 'package:flutter_hbb/mobile/widgets/ruang_link.dart';
 import 'package:flutter_hbb/mobile/ruang/surface.dart';
 
 void main() {
+  test(
+      '90 covering the iPad and pausing keyboard input do not revoke a session or discard a draft',
+      () {
+    const open = RuangInputAccess(granted: true, blocked: false);
+    const covered = RuangInputAccess(granted: true, blocked: true);
+    const revoked = RuangInputAccess(granted: false, blocked: true);
+    RuangRoomSnapshot snapshot(RuangInputAccess input, String geometry,
+            {bool clipboard = true}) =>
+        input.snapshot(
+            identity: ('test', 1),
+            clipboard: clipboard,
+            geometry: geometry,
+            caps: 971);
+    final before = snapshot(open, 'wide');
+    expect(open.canSend, isTrue);
+    expect(covered.canSend, isFalse);
+    expect(before.losesAccess(snapshot(covered, 'wide')), isFalse);
+    final changed = snapshot(covered, 'tall');
+    expect(before.losesAccess(changed), isFalse);
+    expect(changed.losesAccess(snapshot(covered, 'tall', clipboard: false)),
+        isTrue);
+    expect(changed.losesAccess(snapshot(revoked, 'tall')), isTrue);
+    expect(revoked.canSend, isFalse);
+  });
   testWidgets(
       '90 typing in Compose postpones the local iPad curtain but clearing programmatically does not',
       (tester) async {
