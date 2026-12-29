@@ -162,7 +162,6 @@ void main() {
     });
     expect(await typing.stillFocused(field), isTrue);
     expect(sent, hasLength(1));
-    typing.invalidateLease();
     typing.current = otherToken;
     final pending = typing.stillFocused(otherToken);
     expect(sent, hasLength(2));
