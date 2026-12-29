@@ -520,13 +520,16 @@ impl Shelf {
         }
         let topology = stage::Topology::read(index, &displays)?;
         let mut version = 0;
-        let peer = rustdesk_idd::ResizeTarget::Peer(&name, current, None, &mut version);
+        let previous = (from.0 as u32, from.1 as u32);
+        let restoring = self.stage.as_ref().and_then(|lease| {
+            lease.restore_version(&topology, previous, target)
+        });
+        let peer = rustdesk_idd::ResizeTarget::Peer(&name, current, restoring, &mut version);
         if rustdesk_idd::change_resolution_if_is_virtual_display(peer, target.0, target.1)
             != Some(true)
         {
             return None;
         }
-        let previous = (from.0 as u32, from.1 as u32);
         self.stage = stage::Lease::next(self.stage.take(), topology, previous, target, version);
         Some(json!({}))
     }

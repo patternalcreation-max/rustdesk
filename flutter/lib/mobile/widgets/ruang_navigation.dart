@@ -291,6 +291,21 @@ class RuangNavigation extends ChangeNotifier {
     }
   }
 
+  RuangView? pixelView(double density, double pixels) {
+    final bounds = _canvas.ruangCanvas;
+    if (_disposed || pending || bounds == null || _canvas.scale <= 0) return null;
+    final here = bounds.save(_canvas.scale, Offset(_canvas.x, _canvas.y));
+    return bounds.pixelView(here.center, density, pixels);
+  }
+
+  void pixelZoom(double density, double pixels) {
+    final view = pixelView(density, pixels);
+    if (view == null) return;
+    stopMomentum();
+    _canvas.applyRuangView(view);
+    close();
+  }
+
   void fit() => _center(false);
   void fill() => _center(true);
 

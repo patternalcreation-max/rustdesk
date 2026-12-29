@@ -53,7 +53,10 @@ class RuangMaterials {
     this.displayToken,
     this.stageImage,
     this.canStageImage,
+    this.onEdit,
   });
+
+  final VoidCallback? onEdit;
 
   final String peerId;
   final bool? forceRelay;
@@ -130,10 +133,14 @@ class RuangMaterials {
     await _present(context, _CopyPanel(this, link, displayToken?.call()));
   }
 
-  Future<bool> confirmDiscard(BuildContext context,{bool composer=false}) async {
-    if (!composer && !hasDrafts && !transferring) return true;
+  Future<bool> confirmDiscard(BuildContext context,
+      {bool composer = false, bool reconnect = false}) async {
+    if (!composer && (reconnect || !hasDrafts) && !transferring) return true;
     final consequences = [
-      if (hasDrafts || composer)
+      if (reconnect && composer)
+        dockLabel('Your unsent text in Compose will be erased.',
+            'Teks yang belum dikirim di Tulis akan terhapus.'),
+      if (!reconnect && (hasDrafts || composer))
         dockLabel('All local drafts will be erased.',
             'Semua draf lokal akan terhapus.'),
       if (transferring)
@@ -144,14 +151,18 @@ class RuangMaterials {
         context,
         AlertDialog(
           backgroundColor: _ink,
-          title: Text(dockLabel('Disconnect?', 'Putuskan sesi?')),
+          title: Text(reconnect
+              ? dockLabel('Reconnect?', 'Sambung lagi?')
+              : dockLabel('Disconnect?', 'Putuskan sesi?')),
           content: Text(consequences.join(' ')),
           actions: [
             TextButton(
                 onPressed: _dismiss, child: Text(dockLabel('Cancel', 'Batal'))),
             FilledButton(
                 onPressed: () => _dismiss(true),
-                child: Text(dockLabel('Disconnect', 'Putuskan'))),
+                child: Text(reconnect
+                    ? dockLabel('Reconnect', 'Sambung lagi')
+                    : dockLabel('Disconnect', 'Putuskan'))),
           ],
         ));
   }

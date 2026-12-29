@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "flutter"))]
+use crate::platform::windows::ruang::remote::RuangPace;
 use super::*;
 use scrap::codec::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 use std::{
@@ -260,6 +262,8 @@ impl UserDelay {
 // User session data structure
 #[derive(Default, Debug, Clone)]
 struct UserData {
+    #[cfg(all(windows, feature = "flutter"))]
+    pace: Option<std::sync::Weak<RuangPace>>,
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
@@ -341,18 +345,36 @@ impl VideoQoS {
 // Basic functionality
 impl VideoQoS {
     // Calculate seconds per frame based on current FPS
-    pub fn spf(&self) -> Duration {
-        Duration::from_secs_f32(1. / (self.fps() as f32))
+    pub fn spf(&self, host_record: bool) -> Duration {
+        let fps = if host_record { self.network_fps() } else { self.fps() };
+        Duration::from_secs_f32(1. / (fps as f32))
+    }
+
+    fn network_fps(&self) -> u32 {
+        if (MIN_FPS..=MAX_FPS).contains(&self.fps) { self.fps } else { FPS }
     }
 
     // Get current FPS within valid range
     pub fn fps(&self) -> u32 {
-        let fps = self.fps;
-        if fps >= MIN_FPS && fps <= MAX_FPS {
-            fps
-        } else {
-            FPS
+        let fps = self.network_fps();
+        // Apply only at frame scheduling. Never feed idle time back into
+        // congestion control or slow down a shared stream or recording.
+        #[cfg(all(windows, feature = "flutter"))]
+        if self.users.len() == 1 {
+            if let Some(user) = self.users.values().next().filter(|u| !u.record) {
+                if let Some(pace) = user.pace.as_ref().and_then(std::sync::Weak::upgrade) {
+                    return pace.limit(fps, self.now());
+                }
+            }
         }
+        fps
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    pub(crate) fn set_ruang_pace(&mut self, id: i32, pace: &std::sync::Arc<RuangPace>) -> bool {
+        let Some(user) = self.users.get_mut(&id) else { return false };
+        user.pace = Some(std::sync::Arc::downgrade(pace));
+        true
     }
 
     // Store bitrate for later use
@@ -895,6 +917,37 @@ mod tests {
         }
         assert_eq!(qos.fps(), FPS);
         qos
+    }
+
+    #[cfg(all(windows, feature = "flutter"))]
+    #[test]
+    fn ruang_pace_is_transient_and_preserves_congestion_and_other_viewers() {
+        let mut qos = stable_qos();
+        let pace = std::sync::Arc::new(RuangPace::new(8, qos.now()));
+        assert!(!qos.set_ruang_pace(2, &pace));
+        assert!(qos.set_ruang_pace(1, &pace));
+        assert_eq!(qos.fps(), FPS);
+        qos.advance_ms(2000);
+        assert_eq!(qos.spf(false), Duration::from_millis(125));
+        assert_eq!(qos.spf(true), Duration::from_secs_f32(1. / FPS as f32));
+        qos.fps = 5;
+        assert_eq!(qos.spf(true), Duration::from_secs_f32(1. / 5.));
+        assert_eq!(qos.fps(), 5);
+        pace.touch(qos.now());
+        assert_eq!(qos.fps(), 5);
+        qos.fps = FPS;
+        assert_eq!(qos.fps(), FPS);
+        qos.advance_ms(2100);
+        assert_eq!(qos.fps(), 8);
+        qos.users.insert(2, UserData::default());
+        assert_eq!(qos.fps(), FPS);
+        qos.users.remove(&2);
+        assert_eq!(qos.fps(), 8);
+        qos.users.get_mut(&1).unwrap().record = true;
+        assert_eq!(qos.fps(), FPS);
+        qos.users.get_mut(&1).unwrap().record = false;
+        drop(pace);
+        assert_eq!(qos.fps(), FPS);
     }
 
     #[test]

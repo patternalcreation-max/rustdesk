@@ -18,9 +18,11 @@ class RuangFloatingComposer extends StatefulWidget {
       required this.label,
       required this.modern,
       required this.terminal,
+      this.onEdit,
       required this.onInsert,
       required this.controller});
   final TextEditingController controller;
+  final VoidCallback? onEdit;
   final String label;
   final bool modern, terminal;
   final Future<bool> Function(String)? onInsert;
@@ -136,7 +138,10 @@ class _ComposerState extends State<RuangFloatingComposer> {
                           textInputAction: TextInputAction.newline,
                           keyboardAppearance:
                               MediaQuery.platformBrightnessOf(context),
-                          onChanged: (_) => setState(() => status = null),
+                          onChanged: (_) {
+                            widget.onEdit?.call();
+                            setState(() => status = null);
+                          },
                           decoration: InputDecoration(
                               hintText: l(
                                   'Write or dictate with the iPad keyboard…',

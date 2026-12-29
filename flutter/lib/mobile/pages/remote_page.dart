@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerSignalEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -194,6 +195,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool _checkingChatKey = false;
   bool _restoring = false;
   late final RuangPreferences _prefs;
+  late final RuangIdleCover _idleCover;
+  late final void Function(PointerEvent) _idleTouchRoute = _roomTouch;
+  late final bool Function(KeyEvent) _idleKeyRoute = _roomKey;
   late final RuangVirtualStage _stage=RuangVirtualStage(
     scope: () {
       final pi = gFFI.ffiModel.pi;
@@ -663,6 +667,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   // handle mobile virtual keyboard
   void handleSoftKeyboardInput(String newValue) {
+    if (_room) _idleCover.activity();
     if (!inputModel.keyboardInputAllowed || _roomBlocked ||
         (_room && (!_allowed || !_showEdit))) {
       return;

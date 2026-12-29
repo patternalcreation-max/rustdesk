@@ -66,8 +66,27 @@ extension _RuangSession on _RemotePageState {
 
   String get _glassStyle => _autoGlass ? _meter.tone : _prefs.glass;
 
+  void _roomTouch(PointerEvent event) {
+    if (event is PointerDownEvent || event is PointerUpEvent ||
+        event is PointerSignalEvent || event is PointerMoveEvent) {
+      _idleCover.activity();
+    }
+  }
+
+  bool _roomKey(KeyEvent _) {
+    _idleCover.activity();
+    return false;
+  }
+
   void _startRoom() {
     _room = true;
+    _idleCover = RuangIdleCover(() {
+      if (_room && mounted && !_barPaused && !gFFI.closed) {
+        unawaited(RuangNativeBridge.set('coverNow', true));
+      }
+    });
+    WidgetsBinding.instance.pointerRouter.addGlobalRoute(_idleTouchRoute);
+    HardwareKeyboard.instance.addHandler(_idleKeyRoute);
     RuangClipboardMessenger.active = true;
     _quick = RuangQuickApps();
     _fastTaps = _pref('fast-taps') != 'N';
@@ -86,6 +105,8 @@ extension _RuangSession on _RemotePageState {
     _link = RuangLink(
       allowed: () => _room && _allowed,
       capabilities: () => _caps,
+      allowPace: () => _room && !_barPaused &&
+          gFFI.ffiModel.pi.platformAdditions['ruang_pace_v1'] == true,
       allowFront: () => _room && !_barPaused && _prefs.enabled('live-apps') &&
           gFFI.ffiModel.pi.platformAdditions['ruang_front_v1'] == true,
       allowPins:()=>gFFI.ffiModel.pi.platformAdditions['ruang_pins_v1']==true,
@@ -181,6 +202,7 @@ extension _RuangSession on _RemotePageState {
         _room && !_barPaused && _clipboard &&
         gFFI.ffiModel.permissions['screenshot'] != false);
     _materials = RuangMaterials(
+      onEdit: _idleCover.activity,
       clipboardLink: _link,
       cropDisplay: () {
         if(!_room || !_link.canSnip) return null;
@@ -295,6 +317,7 @@ extension _RuangSession on _RemotePageState {
   void _roomLifecycle(AppLifecycleState state) {
     _resumeProbe?.cancel();
     _barPaused = _shielded || state != AppLifecycleState.resumed;
+    _idleCover.pause(_barPaused);
     _resumeDelayed = false;
     _frontRetry?.cancel();
     if (_barPaused) {
@@ -338,6 +361,9 @@ extension _RuangSession on _RemotePageState {
 
   void _endRoom() {
     _room = false;
+    WidgetsBinding.instance.pointerRouter.removeGlobalRoute(_idleTouchRoute);
+    HardwareKeyboard.instance.removeHandler(_idleKeyRoute);
+    _idleCover.dispose();
     _frontRetry?.cancel();
     _roomClock.stop();
     gFFI.imageModel.onRuangPixels = null;
@@ -510,6 +536,24 @@ extension _RuangSession on _RemotePageState {
     });
     _typing.dismiss();
     return reply != null;
+  }
+
+  Future<void> _resumeConnection() async {
+    final epoch = _link.epoch;
+    bool valid() => mounted && _room && _ready && _resumeDelayed &&
+        !_barPaused && !_roomBlocked && _link.epoch == epoch &&
+        ModalRoute.of(context)?.isCurrent == true;
+    if (!valid()) return;
+    if (_composeText.text.isNotEmpty || _materials.transferring) {
+      var confirmed = false;
+      await _modal((ctx) async {
+        confirmed = await _materials.confirmDiscard(ctx,
+            composer: _composeText.text.isNotEmpty, reconnect: true);
+      });
+      if (!confirmed || !valid()) return;
+    }
+    _roomUpdate(() => _resumeDelayed = false);
+    gFFI.ffiModel.reconnect(gFFI.dialogManager, sessionId, widget.forceRelay ?? false);
   }
 
   Future<void> _disconnect() async {
@@ -943,12 +987,7 @@ void _clearReturn() {
               Positioned(top:safe.top + (top ? 70 : 10),left:8,right:8,child:Center(
                 child:temporaryStrip(RuangGlass(style:_glassStyle, child:TextButton.icon(
                   icon:const Icon(Icons.refresh_rounded),
-                  onPressed:(){
-                    if (!_room || !_ready || !_resumeDelayed || _barPaused ||
-                        _roomBlocked || ModalRoute.of(context)?.isCurrent != true) return;
-                    _roomUpdate(() => _resumeDelayed = false);
-                    gFFI.ffiModel.reconnect(gFFI.dialogManager,sessionId,widget.forceRelay ?? false);
-                  },
+                  onPressed: _resumeConnection,
                   label:Text(dockLabel('No new frame · Reconnect', 'Gambar belum diperbarui · Sambung lagi')),
                 ))))),
             if(!_resumeDelayed && _callout && showDock && !blocked && !_png.hasImage && !returnBar)

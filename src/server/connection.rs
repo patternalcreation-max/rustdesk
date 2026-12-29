@@ -2655,13 +2655,14 @@ impl Connection<'_> {
             return;
         };
         let clipboard = self.clipboard_enabled();
-        if let Some(mut marker) = self.ruang.request(raw, clipboard, move |issued, data| {
+        let reply = move |issued: std::time::Instant, data: String| {
             let mut misc = Misc::new();
             misc.set_ruang_event(data);
             let mut msg = Message::new();
             msg.set_misc(misc);
             tx.send((issued.into(), Arc::new(msg))).is_ok()
-        }) {
+        };
+        if let Some(mut marker) = self.ruang.request(raw, clipboard, reply.clone()) {
             if marker.reads_clipboard() && !self.can_send_clipboard() {
                 return;
             }
@@ -2682,6 +2683,17 @@ impl Connection<'_> {
                         false,
                     );
                 }
+            }
+            if let Some((id, idle)) = marker.video_pace() {
+                let pace = self.ruang.start_pace(idle);
+                let ok = video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .set_ruang_pace(self.inner.id(), &pace);
+                reply(std::time::Instant::now(), serde_json::json!({
+                    "op": "video_pace", "id": id, "ok": ok, "idle": idle
+                }).to_string());
+                return;
             }
             if self.tx_input.send(MessageInput::Ruang(marker)).is_err() {
                 self.ruang.revoke();
@@ -3461,7 +3473,7 @@ impl Connection<'_> {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
                         #[cfg(all(windows, feature = "flutter"))]
-                        self.ruang.cancel_focus();
+                        self.ruang.input_activity();
                         if is_left_up(&me) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
                         } else {
@@ -3531,7 +3543,7 @@ impl Connection<'_> {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.peer_keyboard_enabled() {
                         #[cfg(all(windows, feature = "flutter"))]
-                        self.ruang.cancel_focus();
+                        self.ruang.input_activity();
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         self.input_pointer(pde, self.inner.id());
                     }
@@ -3604,7 +3616,7 @@ impl Connection<'_> {
                     }
                     if self.peer_keyboard_enabled() {
                         #[cfg(all(windows, feature = "flutter"))]
-                        self.ruang.cancel_focus();
+                        self.ruang.input_activity();
                         // https://github.com/rustdesk/rustdesk/issues/8633
                         MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
 

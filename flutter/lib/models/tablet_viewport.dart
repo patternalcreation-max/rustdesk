@@ -23,6 +23,16 @@ class RuangCanvas {
   double boundScale(double value) =>
       value.clamp(minimum, math.max(windowScale, math.max(zoomCeiling, fill))).toDouble();
 
+  /// One image pixel covers [pixels] physical iPad pixels. When the fit
+  /// bounds would change that ratio, don't offer an inaccurate preset.
+  RuangView? pixelView(Offset center, double density, double pixels) {
+    if (!valid || !center.isFinite || !density.isFinite || density <= 0 ||
+        !pixels.isFinite || pixels <= 0) return null;
+    final scale = pixels / density;
+    if (!scale.isFinite || scale != boundScale(scale)) return null;
+    return (center: center, zoom: scale / fit);
+  }
+
   Offset settle(double scale, Offset offset) {
     double axis(double gap, double position) =>
         gap >= 0 ? gap / 2 : position.clamp(gap, 0.0).toDouble();

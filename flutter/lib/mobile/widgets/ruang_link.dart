@@ -17,12 +17,29 @@ class RuangLink {
     this.allowSnip,
     this.allowPins,
     this.allowFront,
+    this.allowPace,
     this.allowStage,
   });
   final bool Function() allowed;
   final int Function() capabilities;
   final int Function()? capabilitiesV2;
-  final bool Function()? allowSnip, allowStage, allowPins, allowFront;
+  final bool Function()? allowSnip, allowStage, allowPins, allowFront, allowPace;
+  bool get canPace => supports(2) && allowPace?.call() == true;
+  int? _pace;
+  int _paceSerial = 0;
+
+  // A single request selects the idle ceiling. The host already sees
+  // authorized input, so gestures do not need a second round trip.
+  Future<void> setIdleFps(int fps) async {
+    if (!canPace || !const [0, 8, 15].contains(fps) || _pace == fps) return;
+    final serial = ++_paceSerial;
+    _pace = fps;
+    final response = await request('video_pace', {'idle': fps});
+    if (serial == _paceSerial && (!canPace || response?['idle'] != fps)) {
+      _pace = null;
+    }
+  }
+
   bool get canFront => supports(2) && allowFront?.call() == true;
   bool get canPin => canSnip && allowPins?.call() == true;
   final pins = RuangPins();
@@ -84,6 +101,7 @@ class RuangLink {
       'focus': 1,
       'windows': 2,
       'front_wait': 2,
+      'video_pace': 2,
       'activate': 2,
       'arrange': 64,
       'adapt': 128 | 64,
@@ -102,6 +120,7 @@ class RuangLink {
       'stage_resize': 64,
     };
     final pin = const {'snip_pin', 'snip_open', 'snip_clear'}.contains(op);
+    if (op == 'video_pace' && !canPace) return Future.value();
     if (op == 'front_wait' && !canFront) return Future.value();
     if (pin && !canPin) return Future.value();
     if (op == 'stage_resize' && !canResizeStage) return Future.value();
@@ -140,6 +159,7 @@ class RuangLink {
         if (!supports(mask) ||
             (op == 'stage_resize' && !canResizeStage) ||
             (op == 'front_wait' && !canFront) ||
+            (op == 'video_pace' && !canPace) ||
             (composing && !canCompose) ||
             (op == 'snip_capture' && !canSnip) ||
             (pin && !canPin)) {
@@ -185,6 +205,8 @@ class RuangLink {
   }
 
   void invalidate() {
+    _paceSerial++;
+    _pace = null;
     pins.clear();
     _epoch++;
     for (final id in _pending.keys.toList()) {

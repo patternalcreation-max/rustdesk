@@ -81,6 +81,8 @@ enum Request {
         id: u64,
         field: Option<String>,
     },
+    #[serde(rename = "video_pace")]
+    VideoPace { id: u64, idle: u32 },
     #[serde(rename = "front_wait")]
     FrontWait {
         id: u64,
@@ -216,7 +218,7 @@ impl Request {
     }
 
     fn poll(&self) -> bool {
-        matches!(self, Self::Windows { .. } | Self::Foreground { .. })
+        matches!(self, Self::Windows { .. } | Self::Foreground { .. } | Self::VideoPace { .. })
     }
 
     fn parse(raw: &str, last: u64) -> Option<Self> {
@@ -237,6 +239,7 @@ impl Request {
         }
         let valid = |token: &str| uuid::Uuid::parse_str(token).is_ok();
         let allowed = match &request {
+            Self::VideoPace { idle, .. } => matches!(*idle, 0 | 8 | 15),
             Self::Focus { field: None, .. }
             | Self::FrontWait { .. }
             | Self::Windows { .. }
@@ -354,6 +357,7 @@ impl Request {
     fn header(&self) -> (&'static str, u64) {
         match self {
             Self::Focus { id, .. } => ("focus", *id),
+            Self::VideoPace { id, .. } => ("video_pace", *id),
             Self::FrontWait { id } => ("front_wait", *id),
             Self::Windows { id } => ("windows", *id),
             Self::Activate { id, .. } => ("activate", *id),
@@ -415,6 +419,14 @@ pub(crate) struct Marker {
 }
 
 impl Marker {
+    pub(crate) fn video_pace(&self) -> Option<(u64, u32)> {
+        if let Request::VideoPace { id, idle } = self.job.request {
+            Some((id, idle))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn bind_display(
         &mut self,
         active: usize,
@@ -617,7 +629,7 @@ impl Worker {
                         Request::Focus { field, .. } => {
                             focus.probe(&shelf, job.click, field.as_deref(), &current)
                         }
-                        Request::FrontWait { .. } => None,
+                        Request::FrontWait { .. } | Request::VideoPace { .. } => None,
                         Request::Windows { .. } => shelf.lock().unwrap().list(),
                         Request::Activate { token, .. } => {
                             shelf.lock().unwrap().activate(token, &current)
@@ -809,15 +821,60 @@ impl Drop for Worker {
     }
 }
 
+// The connection owns this clock. The capture service only borrows it
+// weakly, so revocation also drops the rate cap without a cross-thread lock.
+#[derive(Debug)]
+pub(crate) struct RuangPace {
+    idle: u32,
+    origin: Instant,
+    last_ms: AtomicU64,
+}
+
+impl RuangPace {
+    pub(crate) fn new(idle: u32, origin: Instant) -> Self {
+        Self { idle, origin, last_ms: AtomicU64::new(0) }
+    }
+
+    pub(crate) fn touch(&self, now: Instant) {
+        self.last_ms.store(
+            now.saturating_duration_since(self.origin).as_millis() as u64,
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) fn limit(&self, fps: u32, now: Instant) -> u32 {
+        let ms = now.saturating_duration_since(self.origin).as_millis() as u64;
+        if self.idle > 0 && ms.saturating_sub(self.last_ms.load(Ordering::Relaxed)) >= 2000 {
+            fps.min(self.idle)
+        } else {
+            fps
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Host {
     last: u64,
+    pace: Option<Arc<RuangPace>>,
     worker: Option<Worker>,
     clipboard_revoked: Option<Instant>,
     capture_revoked: Option<Instant>,
 }
 
 impl Host {
+    pub(crate) fn start_pace(&mut self, idle: u32) -> Arc<RuangPace> {
+        let pace = Arc::new(RuangPace::new(idle, Instant::now()));
+        self.pace = (idle != 0).then(|| pace.clone());
+        pace
+    }
+
+    pub(crate) fn input_activity(&self) {
+        self.cancel_focus();
+        if let Some(pace) = &self.pace {
+            pace.touch(Instant::now());
+        }
+    }
+
     pub(crate) fn request(
         &mut self,
         raw: &str,
@@ -942,6 +999,7 @@ impl Host {
     }
 
     pub(crate) fn revoke(&mut self) {
+        self.pace = None;
         self.worker = None;
     }
 }
@@ -949,6 +1007,27 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ruang_pace_is_bounded_and_does_not_cancel_a_pending_selection() {
+        for invalid in ["-1", "7", "16", "60", "true", "\"8\""] {
+            assert!(Request::parse(&format!(
+                r#"{{"op":"video_pace","id":1,"idle":{invalid}}}"#
+            ), 0).is_none());
+        }
+        let mut host = Host::default();
+        let first = host.request(r#"{"op":"copy","id":1}"#, true, |_, _| true).unwrap();
+        let raw = r#"{"op":"video_pace","id":2,"idle":15}"#;
+        let message = host.request(raw, true, |_, _| true).unwrap();
+        assert_eq!(message.video_pace(), Some((2, 15)));
+        assert!(host.worker.as_ref().unwrap().gate.valid(&first.job));
+        assert!(host.request(raw, true, |_, _| true).is_none());
+        let pace = host.start_pace(15);
+        let weak = Arc::downgrade(&pace);
+        drop(pace);
+        host.revoke();
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn ruang_b1_rejects_replays_wrong_direction_and_untrusted_targets() {

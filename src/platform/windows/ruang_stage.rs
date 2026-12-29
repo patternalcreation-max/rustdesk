@@ -73,6 +73,10 @@ impl Lease {
         })
     }
 
+    pub(super) fn restore_version(&self, topology: &Topology, from: Mode, target: Mode) -> Option<u64> {
+        (self.matches(topology, from) && self.initial == target).then_some(self.version)
+    }
+
     fn matches(&self, topology: &Topology, actual: Mode) -> bool {
         self.topology == *topology && actual == self.applied
     }
@@ -145,6 +149,11 @@ mod tests {
         let b = Lease::next(a, t.clone(), wide, tall, 8).unwrap();
         assert_eq!(b.initial, old);
         assert!(b.matches(&t, tall));
+        assert_eq!(b.restore_version(&t, tall, old), Some(8));
+        assert_eq!(b.restore_version(&t, tall, wide), None);
+        assert_eq!(b.restore_version(&t, wide, old), None);
+        let profile = Lease::next(None, t.clone(), wide, tall, 9).unwrap();
+        assert_eq!(profile.restore_version(&t, tall, wide), Some(9));
         let mut changed = t.clone();
         changed.others[0].3 = 1200;
         assert!(!b.matches(&changed, tall));

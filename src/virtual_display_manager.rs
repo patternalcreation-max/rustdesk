@@ -220,6 +220,21 @@ pub mod rustdesk_idd {
     }
 
     #[test]
+    fn ruang_stage_pairs_only_known_profiles_and_leaves_restore_single() {
+        for (w, h) in [(1816,1252), (2420,1668), (2064,1548), (2752,2064), (1700,1116)] {
+            for (x, y) in [(w,h), (h,w)] {
+                let modes = resolution_modes(x, y, true);
+                assert_eq!(modes.len(), 2);
+                assert_eq!((modes[0].width, modes[0].height, modes[0].sync), (x, y, 60));
+                assert_eq!((modes[1].width, modes[1].height, modes[1].sync), (y, x, 60));
+                assert_eq!(resolution_modes(x, y, false).len(), 1);
+            }
+        }
+        assert_eq!(resolution_modes(1920, 1080, true).len(), 1);
+        assert_eq!(resolution_modes(1080, 1080, true).len(), 1);
+    }
+
+    #[test]
     fn ruang_stage_rejects_reused_peer_names_and_headless_indices() {
         let mut manager = VirtualDisplayManager::default();
         let names = vec!["peer\0".to_owned()];
@@ -390,12 +405,20 @@ pub mod rustdesk_idd {
         false
     }
 
-    fn change_resolution(index: u32, w: u32, h: u32) -> bool {
-        let modes = [virtual_display::MonitorMode {
-            width: w,
-            height: h,
-            sync: 60,
-        }];
+    // The preferred orientation is first. Re-register its counterpart only
+    // for a Stage profile on a verified peer. Generic changes stay single-mode.
+    fn resolution_modes(w: u32, h: u32, stage: bool) -> Vec<virtual_display::MonitorMode> {
+        let mode = |width, height| virtual_display::MonitorMode { width, height, sync: 60 };
+        let mut modes = vec![mode(w, h)];
+        if stage && matches!((w.max(h), w.min(h)),
+            (1816, 1252) | (2420, 1668) | (2064, 1548) | (2752, 2064) | (1700, 1116)) {
+            modes.push(mode(h, w));
+        }
+        modes
+    }
+
+    fn change_resolution(index: u32, w: u32, h: u32, stage: bool) -> bool {
+        let modes = resolution_modes(w, h, stage);
         match virtual_display::update_monitor_modes(index, &modes) {
             Ok(_) => true,
             Err(e) => {
@@ -427,20 +450,20 @@ pub mod rustdesk_idd {
                 }
                 manager.stage_version = manager.stage_version.wrapping_add(1);
                 *version = manager.stage_version;
-                return Some(change_resolution(index, w, h));
+                return Some(change_resolution(index, w, h, expected.is_none()));
             }
         };
         let mut lock = VIRTUAL_DISPLAY_MANAGER.lock().unwrap();
         lock.stage_version = lock.stage_version.wrapping_add(1);
         if let Some((index, device_name)) = &lock.headless_index_name {
             if windows::is_device_name(device_name, name) {
-                return Some(change_resolution(*index, w, h));
+                return Some(change_resolution(*index, w, h, false));
             }
         }
 
         for (k, v) in lock.peer_index_name.iter() {
             if windows::is_device_name(v, name) {
-                return Some(change_resolution(*k, w, h));
+                return Some(change_resolution(*k, w, h, false));
             }
         }
         None

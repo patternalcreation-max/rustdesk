@@ -8,7 +8,7 @@ import '../widgets/adaptive_display.dart';
 class RuangPreferences {
   RuangPreferences(this.read, this.write);
   static bool perPeer(String key) =>
-      key == 'restore-pc' || key == 'motion' || key.startsWith('chat-');
+      key == 'restore-pc' || key == 'motion' || key == 'pace' || key.startsWith('chat-');
   factory RuangPreferences.forPeer(
     String id,
     String Function(String) read,
@@ -35,6 +35,8 @@ class RuangPreferences {
     'auto-compose': 'Y',
     'restore-pc': 'Y',
     'motion': 'auto',
+    'pace': 'adaptive',
+    'idle-cover': '0',
     'live-apps': 'Y',
     'chat-Codex': 'Y',
     'chat-Claude': 'Y',
@@ -75,6 +77,13 @@ class RuangPreferences {
     return options.contains(v) ? v : defaults[key]!;
   }
 
+  int get idleFps => switch (get('pace')) {
+    'smooth' => 0,
+    'eco' => 8,
+    _ => 15,
+  };
+  Duration get idleCover => Duration(minutes: int.parse(
+      choice('idle-cover', const ['0', '1', '3', '5'])));
   Duration get idle => Duration(
       milliseconds:
           int.parse(choice('idle', const ['2000', '3500', '6000', '10000'])));
@@ -90,6 +99,39 @@ class RuangPreferences {
     defaults.forEach((k, v) {
       if (!globalOnly || !perPeer(k)) save(k, v);
     });
+  }
+}
+
+/// A one-shot iPad cover. Time in the background never counts as interaction.
+class RuangIdleCover {
+  RuangIdleCover(this.cover);
+  final VoidCallback cover;
+  Duration _delay = Duration.zero;
+  Timer? _timer;
+  bool _paused = false, _disposed = false;
+
+  void setDelay(Duration delay) {
+    if (_delay == delay) return;
+    _delay = delay;
+    activity();
+  }
+
+  void pause(bool paused) {
+    if (_paused == paused) return;
+    _paused = paused;
+    activity();
+  }
+
+  void activity() {
+    _timer?.cancel();
+    _timer = null;
+    if (_disposed || _paused || _delay <= Duration.zero) return;
+    _timer = Timer(_delay, cover);
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
   }
 }
 

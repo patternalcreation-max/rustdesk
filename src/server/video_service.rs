@@ -650,12 +650,12 @@ fn run(vs: VideoService) -> ResultType<()> {
         c.set_gdi();
     }
     let mut video_qos = VIDEO_QOS.lock().unwrap();
-    let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
     let record_incoming = config::option2bool(
         "allow-auto-record-incoming",
         &Config::get_option("allow-auto-record-incoming"),
     );
+    let mut spf = video_qos.spf(record_incoming);
     let client_record = video_qos.record();
     drop(video_qos);
     let (mut encoder, encoder_cfg, codec_format, use_i444, recorder) = match setup_encoder(
@@ -757,6 +757,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut quality,
             &mut spf,
             client_record,
+            record_incoming,
             &mut send_counter,
             &mut second_instant,
             &sp.name(),
@@ -1498,12 +1499,13 @@ fn check_qos(
     ratio: &mut f32,
     spf: &mut Duration,
     client_record: bool,
+    record_incoming: bool,
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
 ) -> ResultType<()> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
-    *spf = video_qos.spf();
+    *spf = video_qos.spf(record_incoming);
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {

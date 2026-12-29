@@ -368,6 +368,7 @@ class _TextPanelState extends State<_TextPanel> {
         autofocus: true,
         focusNode: _focus,
         controller: _editor,
+        onChanged: (_) => owner.onEdit?.call(),
         undoController: _undo,
         maxLines: null,
         expands: true,

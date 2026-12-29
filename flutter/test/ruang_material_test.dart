@@ -32,12 +32,14 @@ void main() {
     ui.Image? image,
     Object Function()? token,
     bool manual = false,
+    VoidCallback? onEdit,
     bool Function(Uint8List)? stageImage,
   }) async {
     sends = [];
     allowed = true;
     materials = RuangMaterials(
       peerId: 'demo',
+      onEdit: onEdit,
       canInsert: () => allowed,
       insert: (text) async {
         sends.add(text);
@@ -57,6 +59,31 @@ void main() {
     })));
     addTearDown(materials.dispose);
   }
+
+  testWidgets('90 editing counts as activity and a cancelled reconnect retains drafts', (tester) async {
+    var edits = 0;
+    await setup(tester, onEdit: () => edits++);
+    unawaited(materials.showDrafts(home));
+    await tester.pumpAndSettle();
+    expect(edits, 0);
+    await tester.enterText(find.byType(TextField), 'Still typing');
+    expect(edits, 1);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    final decision = materials.confirmDiscard(home, composer: true, reconnect: true);
+    await tester.pumpAndSettle();
+    expect(find.text('Reconnect'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await decision, isFalse);
+    expect(materials.hasDrafts, isTrue);
+    final retry = materials.confirmDiscard(home, composer: true, reconnect: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    expect(await retry, isTrue);
+    expect(sends, isEmpty);
+  });
 
   testWidgets('D1 pergantian_fokus_sebelum_tempel', (tester) async {
     await setup(tester);

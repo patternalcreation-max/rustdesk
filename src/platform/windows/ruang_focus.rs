@@ -26,11 +26,32 @@ use windows::Win32::{
         Variant::VT_BOOL,
     },
     UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTextPattern,
+        AutomationElementMode_Full, CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest,
+        IUIAutomationElement, IUIAutomationTextPattern, TreeScope_Element,
+        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId,
+        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+        UIA_ProcessIdPropertyId,
         IUIAutomationValuePattern, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
         UIA_IsReadOnlyAttributeId, UIA_TextPatternId, UIA_ValuePatternId,
     },
 };
+
+#[test]
+fn ruang_focus_metadata_properties_are_available_in_one_uia_request() {
+    // Test against the desktop root only. No app text or user input is read.
+    let mut focus = Focus::new();
+    let (api, request) = focus.metadata().expect("UI Automation cache");
+    unsafe {
+        let root = api.GetRootElementBuildCache(request).expect("root metadata");
+        assert!(root.CachedControlType().is_ok());
+        assert!(root.CachedProcessId().is_ok());
+        assert!(root.CachedHasKeyboardFocus().is_ok());
+        assert!(root.CachedIsPassword().is_ok());
+        assert!(root.CachedIsEnabled().is_ok());
+        assert!(root.CachedIsOffscreen().is_ok());
+        assert!(root.CachedBoundingRectangle().is_ok());
+    }
+}
 
 struct Target {
     element: IUIAutomationElement,
@@ -41,6 +62,7 @@ struct Target {
 
 pub(super) struct Focus {
     api: Option<IUIAutomation2>,
+    request: Option<IUIAutomationCacheRequest>,
     target: Option<Target>,
     initialized: bool,
 }
@@ -48,6 +70,7 @@ pub(super) struct Focus {
 impl Drop for Focus {
     fn drop(&mut self) {
         self.target = None;
+        self.request = None;
         self.api = None;
         if self.initialized {
             unsafe { CoUninitialize() };
@@ -60,19 +83,19 @@ impl Focus {
         &mut self,
         shelf: &Mutex<Shelf>,
     ) -> Option<(isize, u32, AppProfile, IUIAutomationElement)> {
-        let api = self.automation()?;
+        let (api, request) = self.metadata()?;
         let mut pid = 0;
         let (hwnd, element) = unsafe {
             let hwnd = GetForegroundWindow();
             if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == std::process::id() {
                 return None;
             }
-            let element = api.GetFocusedElement().ok()?;
-            if element.CurrentProcessId().ok()? as u32 != pid
-                || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
-                || !element.CurrentIsEnabled().ok()?.as_bool()
-                || element.CurrentIsOffscreen().ok()?.as_bool()
-                || element.CurrentIsPassword().ok()?.as_bool()
+            let element = api.GetFocusedElementBuildCache(request).ok()?;
+            if element.CachedProcessId().ok()? as u32 != pid
+                || !element.CachedHasKeyboardFocus().ok()?.as_bool()
+                || !element.CachedIsEnabled().ok()?.as_bool()
+                || element.CachedIsOffscreen().ok()?.as_bool()
+                || element.CachedIsPassword().ok()?.as_bool()
             {
                 return None;
             }
@@ -273,9 +296,38 @@ impl Focus {
     pub(super) fn new() -> Self {
         Self {
             api: None,
+            request: None,
             target: None,
             initialized: false,
         }
+    }
+
+    // Reuse the shape of the request, never a previous focus snapshot.
+    // Leave names, text, values and descendants out. Each call still obtains
+    // a live element for the independent identity and writability checks.
+    fn metadata(&mut self) -> Option<(&IUIAutomation2, &IUIAutomationCacheRequest)> {
+        if self.request.is_none() {
+            let api = self.automation()?;
+            let request = unsafe {
+                let r = api.CreateCacheRequest().ok()?;
+                r.SetTreeScope(TreeScope_Element).ok()?;
+                r.SetAutomationElementMode(AutomationElementMode_Full).ok()?;
+                for property in [
+                    UIA_ProcessIdPropertyId,
+                    UIA_HasKeyboardFocusPropertyId,
+                    UIA_IsEnabledPropertyId,
+                    UIA_IsOffscreenPropertyId,
+                    UIA_IsPasswordPropertyId,
+                    UIA_ControlTypePropertyId,
+                    UIA_BoundingRectanglePropertyId,
+                ] {
+                    r.AddProperty(property).ok()?;
+                }
+                r
+            };
+            self.request = Some(request);
+        }
+        Some((self.api.as_ref()?, self.request.as_ref()?))
     }
 
     fn automation(&mut self) -> Option<&IUIAutomation2> {
@@ -331,7 +383,7 @@ impl Focus {
         verify: Option<&Target>,
         current: &impl Fn() -> bool,
     ) -> Option<Value> {
-        let api = self.automation()?;
+        let (api, request) = self.metadata()?;
         if !current() {
             return None;
         }
@@ -340,23 +392,23 @@ impl Focus {
         if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == std::process::id() {
             return None;
         }
-        let element = unsafe { api.GetFocusedElement().ok()? };
+        let element = unsafe { api.GetFocusedElementBuildCache(request).ok()? };
         let bounds = unsafe {
-            if element.CurrentProcessId().ok()? as u32 != pid
-                || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
-                || !element.CurrentIsEnabled().ok()?.as_bool()
-                || element.CurrentIsOffscreen().ok()?.as_bool()
+            if element.CachedProcessId().ok()? as u32 != pid
+                || !element.CachedHasKeyboardFocus().ok()?.as_bool()
+                || !element.CachedIsEnabled().ok()?.as_bool()
+                || element.CachedIsOffscreen().ok()?.as_bool()
             {
                 return None;
             }
-            if element.CurrentIsPassword().ok()?.as_bool() {
+            if element.CachedIsPassword().ok()?.as_bool() {
                 return Some(json!({"state":"protected"}));
             }
-            let kind = element.CurrentControlType().ok()?;
+            let kind = element.CachedControlType().ok()?;
             if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
                 return None;
             }
-            let rect = element.CurrentBoundingRectangle().ok()?;
+            let rect = element.CachedBoundingRectangle().ok()?;
             if let Some((x, y)) = click {
                 if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom {
                     return None;

@@ -83,6 +83,8 @@ pub(crate) fn attach_layout(additions: &mut String, display_count: usize) {
         #[cfg(feature = "flutter")]
         map.insert("ruang_front_v1".into(), Value::Bool(true));
         #[cfg(feature = "flutter")]
+        map.insert("ruang_pace_v1".into(), Value::Bool(true));
+        #[cfg(feature = "flutter")]
         if map.get("idd_impl").and_then(Value::as_str) == Some("rustdesk_idd") && stage_supported()
         {
             map.insert("ruang_stage_resize_v1".into(), Value::Bool(true));
@@ -299,6 +301,8 @@ mod tests {
             assert_eq!(info["ruang_caps_v2"], u32::from(cfg!(feature = "flutter")));
             #[cfg(feature = "flutter")]
             assert_eq!(info["ruang_snip_png_v1"], true);
+            #[cfg(feature = "flutter")]
+            assert_eq!(info["ruang_pace_v1"], true);
         }
         assert_eq!(info["idd_impl"], "legacy");
         let mut w = Workspace::default();

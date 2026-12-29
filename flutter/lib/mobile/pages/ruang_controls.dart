@@ -50,6 +50,8 @@ extension _RuangControls on _RemotePageState {
         int.parse(_prefs.choice('wheel', const ['5', '15', '22']));
     gFFI.canvasModel.ruangZoomCeiling = _prefs.get('zoom') == '2' ? 2 : 3;
     _autoGlass = _prefs.glass == 'auto';
+    _idleCover.setDelay(_prefs.idleCover);
+    if (_link.canPace) unawaited(_link.setIdleFps(_prefs.idleFps));
     _ecoPreview = _prefs.get('motion') == 'eco';
     if (_ecoPreview) _nav.clearPreviews();
     if (_prefs.enabled('live-apps')) {
@@ -169,6 +171,7 @@ extension _RuangControls on _RemotePageState {
                           modern: modern,
                           terminal: field?.terminal == true,
                           controller: _composeText,
+                          onEdit: _idleCover.activity,
                           onInsert:
                               valid() && _link.supports(8) ? deliver : null)));
             });
@@ -190,6 +193,8 @@ extension _RuangControls on _RemotePageState {
 
   Future<void> _live() async {
     RuangAction? action;
+    double? pixelRatio;
+    final display = gFFI.ffiModel.pi.currentDisplay;
     final epoch = _link.epoch;
     await _modal((page) async {
       final l = dockLabel;
@@ -419,10 +424,34 @@ extension _RuangControls on _RemotePageState {
                                               onTap: () =>
                                                   resize(_stage.restore)),
                                       ],
-                                      _unavailable(
-                                          'HiDPI · Retina',
-                                          l('Requires VDD service · M3',
-                                              'Perlu layanan VDD · M3')),
+                                      ListTile(
+                                        leading: const Icon(Icons.zoom_in_rounded),
+                                        title: Text(l('iPad zoom', 'Zoom iPad')),
+                                        subtitle: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(_appFit.enabled
+                                                ? l('Switch to Desktop view to adjust zoom.',
+                                                    'Pilih tampilan Desktop untuk mengubah zoom.')
+                                                : l('iPad pixels per PC pixel. Windows stays unchanged.',
+                                                    'Jumlah piksel iPad per piksel PC. Windows tetap sama.')),
+                                            if (!_appFit.enabled)
+                                              Wrap(spacing: 7, children: [
+                                                for (final px in [0.0, 1.0, 1.5, 2.0])
+                                                  if (px == 0 || _nav.pixelView(
+                                                      MediaQuery.devicePixelRatioOf(ctx), px) != null)
+                                                    ActionChip(
+                                                      label: Text(px == 0 ? l('Fit', 'Pas')
+                                                          : px == 1 ? '1∶1' : px == 1.5 ? '150%' : '200%'),
+                                                      onPressed: () {
+                                                        pixelRatio = px;
+                                                        Navigator.of(ctx).pop();
+                                                      },
+                                                    ),
+                                              ]),
+                                          ],
+                                        ),
+                                      ),
                                       ListTile(
                                           leading: const Icon(
                                               Icons.visibility_off_outlined),
@@ -459,11 +488,17 @@ extension _RuangControls on _RemotePageState {
                                     ])))));
               }));
     });
-    if (_room &&
-        mounted &&
-        !_barPaused &&
-        _link.epoch == epoch &&
-        action != null) _action(action!);
+    if (!_room || !mounted || _barPaused || _link.epoch != epoch) return;
+    final px = pixelRatio;
+    if (px != null && !_appFit.enabled && !_roomBlocked &&
+        display == gFFI.ffiModel.pi.currentDisplay) {
+      if (px == 0) {
+        _nav.fit();
+      } else {
+        _nav.pixelZoom(View.of(context).devicePixelRatio, px);
+      }
+    }
+    if (action != null) _action(action!);
   }
 
   Widget _unavailable(String label, String requirement) => ListTile(
@@ -580,6 +615,13 @@ extension _RuangControls on _RemotePageState {
                                     'curtain',
                                     l('Hide preview in App Switcher',
                                         'Sembunyikan pratinjau di App Switcher')),
+                                choices('idle-cover',
+                                    l('Cover iPad when idle', 'Tutup tampilan iPad saat diam'), {
+                                  '0': l('Off', 'Mati'),
+                                  '1': l('1 min', '1 mnt'),
+                                  '3': l('3 min', '3 mnt'),
+                                  '5': l('5 min', '5 mnt'),
+                                }),
                                 toggle(
                                     'protect-sharing',
                                     l('Cover session when sharing or recording the iPad screen',
@@ -727,10 +769,22 @@ extension _RuangControls on _RemotePageState {
                                     'pause-preview',
                                     l('Pause previews on slow links',
                                         'Jeda pratinjau saat koneksi lambat')),
-                                _unavailable(
-                                    'Smart VFR · HEVC 4:4:4',
-                                    l('Requires video support · M2',
-                                        'Perlu dukungan video · M2')),
+                                if (_link.canPace) ...[
+                                  choices('pace', l('Video when idle', 'Video saat diam'), {
+                                    'adaptive': l('Adaptive · 15 fps', 'Adaptif · 15 fps'),
+                                    'eco': l('Eco · 8 fps', 'Hemat · 8 fps'),
+                                    'smooth': l('Full speed', 'Laju penuh'),
+                                  }),
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                                    child: Text(l(
+                                      'After 2 seconds without input. Touch or type to return to the normal frame rate. Applies to a single viewer.',
+                                      'Berlaku setelah 2 detik tanpa input jika hanya ada satu pengguna. Sentuh atau ketik untuk kembali ke laju normal.'),
+                                      style: Theme.of(ctx).textTheme.bodySmall),
+                                  ),
+                                ] else
+                                  _unavailable(l('Video when idle', 'Video saat diam'),
+                                    l('Requires Ruang 90 on PC', 'Perlu Ruang 90 di PC')),
                               ]),
                               TextButton(
                                   onPressed: () async {

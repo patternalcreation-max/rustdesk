@@ -64,6 +64,7 @@ extension _RuangBarSession on _RemotePageState {
   }
 
   Future<void> _reloadBar() async {
+    if (_room && _link.canPace) unawaited(_link.setIdleFps(_prefs.idleFps));
     if (!_canReadWindows) return;
     if (!_waitingFront && _frontRetry?.isActive != true) unawaited(_listenFront());
     final pending = _readingApps;
