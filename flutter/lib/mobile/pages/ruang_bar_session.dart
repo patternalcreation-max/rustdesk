@@ -121,6 +121,8 @@ extension _RuangBarSession on _RemotePageState {
     switch (entry.id) {
       case 'copy-pc':
         _chord(RuangChord.copy);
+      case 'paste-pc':
+        if (_allowed) _chord(RuangChord.paste);
       case 'compose':
         _compose();
       case 'snip':
@@ -167,6 +169,7 @@ extension _RuangBarSession on _RemotePageState {
       canSnip:_pcCapture, canCopyPad:_clipboard && _link.supports(512)),
       onHoldAction:_holdAction,
       onInteraction:_dockInteraction, onPick:_pickWindow, onPin:_quick.togglePin,
+      onUnpinSlot:_quick.unpinSlot,
       onAction:_action,
       onTop:_barOnTop, onDock:_dockBar, onControls:_openLive, onCompose:_compose,
       idle:_prefs.enabled('auto-hide') ? _prefs.idle : null,

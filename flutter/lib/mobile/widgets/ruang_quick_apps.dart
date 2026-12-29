@@ -119,7 +119,7 @@ class RuangQuickApps extends ChangeNotifier {
   late List<RuangAppSlot> _slots;
   List<RuangAppSlot>? _heldSlots;
   List<RuangAppSlot> get slots =>
-      List.unmodifiable(_interacting && _heldSlots != null ? _heldSlots! : _slots);
+      List.unmodifiable(_heldSlots ?? _slots);
   List<RuangAppSlot> get appSlots => slots;
 
   List<RuangApp> _latest = const [];
@@ -150,6 +150,8 @@ class RuangQuickApps extends ChangeNotifier {
   String? get pending => _opening?.token;
   bool get busy => _opening != null;
 
+  bool get hasMissingPins => _slots.any((slot) => slot.isPlaceholder);
+
   /// The current foreground window, including one that is outside the four
   /// visible shelf slots. The More/session-tools menu uses this to pin the
   /// active app without depending on the shelf being able to display it.
@@ -177,7 +179,6 @@ class RuangQuickApps extends ChangeNotifier {
       (isPinned(app) || _pins.length < maxSlots);
 
   void populate(List<RuangApp> windows, String? front) {
-    if (busy) return;
     _collapsed = false;
     final previous = <String, RuangApp>{
       for (final app in _latest) _appKey(app): app,
@@ -190,6 +191,17 @@ class RuangQuickApps extends ChangeNotifier {
     _latest = List.unmodifiable(fresh.values);
     _active = _latest.any((app) => app.token == front) ? front : null;
 
+    // A pending activation owns the visible shelf until its presentation
+    // barrier completes. Keep the fresh host snapshot for that completion,
+    // while leaving the rendered slots and tap targets untouched.
+    if (busy) return;
+    _rebuildSlotsFromLatest();
+    _revision++;
+    if (!_interacting && !_collapsed) _apps = _slotApps();
+    notifyListeners();
+  }
+
+  void _rebuildSlotsFromLatest() {
     if (_pins.isEmpty) {
       _slots = _fixedSlots(_latest.take(maxSlots).toList(), const []);
     } else {
@@ -214,9 +226,6 @@ class RuangQuickApps extends ChangeNotifier {
         growable: false,
       );
     }
-    _revision++;
-    if (!_interacting && !_collapsed) _apps = _slotApps();
-    notifyListeners();
   }
 
   List<RuangAppSlot> _fixedSlots(List<RuangApp> apps, List<RuangAppPin> pins) =>
@@ -237,15 +246,17 @@ class RuangQuickApps extends ChangeNotifier {
   /// Keep positions fixed through the last pointer and any scroll momentum.
   void setInteracting(bool active) {
     if (_disposed || active == _interacting) return;
+    final held = _heldSlots;
     if (active) {
       _heldSlots = List<RuangAppSlot>.from(_slots, growable: false);
-    } else {
+    } else if (!busy) {
       _heldSlots = null;
     }
     _interacting = active;
     if (active || busy || _collapsed) return;
     final current = _slotApps();
-    if (listEquals(_apps, current)) return;
+    final slotsChanged = held != null && !_sameSlots(held, _slots);
+    if (!slotsChanged && listEquals(_apps, current)) return;
     _apps = current;
     notifyListeners();
   }
@@ -266,6 +277,8 @@ class RuangQuickApps extends ChangeNotifier {
     if (!identical(_opening, app)) return;
     _opening = null;
     if (success) _active = app.token;
+    _rebuildSlotsFromLatest();
+    if (!_interacting) _heldSlots = null;
     if (!_interacting && !_collapsed) _apps = _slotApps();
     _revision++;
     notifyListeners();
@@ -292,6 +305,40 @@ class RuangQuickApps extends ChangeNotifier {
         ..add(RuangAppPin(windowId: current.windowId, token: current.token));
     }
     onPinsChanged?.call(List.unmodifiable(_pins));
+    _rebuildFromLatest();
+    return true;
+  }
+
+  bool unpinSlot(int index) {
+    if (_disposed || index < 0 || index >= _slots.length) return false;
+    final slot = _slots[index];
+    final pin = slot.pin;
+    if (pin == null || slot.app != null) return false;
+    final next = List<RuangAppPin>.from(_pins)..remove(pin);
+    if (next.length == _pins.length) return false;
+    _pins = next;
+    onPinsChanged?.call(List.unmodifiable(_pins));
+    _rebuildFromLatest();
+    return true;
+  }
+
+  bool clearMissingPins({bool persist = true}) {
+    if (_disposed) return false;
+    final next = _pins
+        .where((pin) =>
+            _firstWhereOrNull(_latest, (app) => pin.matches(app)) != null)
+        .toList();
+    if (next.length == _pins.length) return false;
+    _pins = next;
+    if (persist) onPinsChanged?.call(List.unmodifiable(_pins));
+    _rebuildFromLatest();
+    return true;
+  }
+
+  bool clearPins({bool persist = true}) {
+    if (_disposed || _pins.isEmpty) return false;
+    _pins = const [];
+    if (persist) onPinsChanged?.call(const []);
     _rebuildFromLatest();
     return true;
   }
@@ -330,6 +377,20 @@ class RuangQuickApps extends ChangeNotifier {
 
   String _appKey(RuangApp app) =>
       app.windowId == null ? 'token:${app.token}' : 'window:${app.windowId}';
+
+  bool _sameSlots(List<RuangAppSlot> first, List<RuangAppSlot> second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      final a = first[index], b = second[index];
+      if (a.index != b.index || a.pin != b.pin) return false;
+      if (a.app == null || b.app == null) {
+        if (a.app != null || b.app != null) return false;
+      } else if (!_sameApp(a.app!, b.app!)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static List<RuangAppPin> _capPins(Iterable<RuangAppPin> source) {
     final result = <RuangAppPin>[];

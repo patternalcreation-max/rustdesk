@@ -187,8 +187,9 @@ class _PeersViewState extends State<_PeersView>
       child: Consumer<Peers>(builder: (context, peers, child) {
         if (peers.peers.isEmpty) {
           gFFI.peerTabModel.setCurrentTabCachedPeers([]);
-          return Center(
-            child: Column(
+          return LayoutBuilder(builder: (context, constraints) {
+            final body = Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
@@ -206,8 +207,21 @@ class _PeersViewState extends State<_PeersView>
                   ),
                 ),
               ],
-            ),
-          );
+            );
+            return ClipRect(
+              child: SingleChildScrollView(
+                physics: const ClampingScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.maxHeight.isFinite
+                        ? constraints.maxHeight
+                        : 0,
+                  ),
+                  child: Center(child: body),
+                ),
+              ),
+            );
+          });
         } else {
           return _buildPeersView(peers);
         }

@@ -410,6 +410,7 @@ class RuangTyping {
     int expiresMicros,
   })? _lease;
   int _serial = 0;
+  bool _clickPending = false;
   RuangField? current;
   RuangField? bookmark;
   RuangField? _identifying;
@@ -434,6 +435,7 @@ class RuangTyping {
 
   void cancel({bool clear = false}) {
     _serial++;
+    _clickPending = false;
     invalidateLease();
     current = null;
     if (clear) bookmark = null;
@@ -441,6 +443,7 @@ class RuangTyping {
 
   void dismiss() {
     _serial++;
+    _clickPending = false;
     invalidateLease();
   }
 
@@ -452,8 +455,12 @@ class RuangTyping {
   }
 
   void onAppActivation() => invalidateLease();
-  void onForegroundChange() => invalidateLease();
-  void onFrontWindowChange() => invalidateLease();
+  void onForegroundChange() {
+    if (!_clickPending) invalidateLease();
+  }
+  void onFrontWindowChange() {
+    if (!_clickPending) invalidateLease();
+  }
   void onNavigationSuspension() => invalidateLease();
   void onAccessBlock() => invalidateLease();
   void onLinkEpochChange() => invalidateLease();
@@ -512,25 +519,30 @@ class RuangTyping {
   Future<void> click() async {
     cancel();
     if (!ready() || !link.supports(1)) return;
+    _clickPending = true;
     final serial = _serial, epoch = link.epoch;
     final focus = _focusContext();
     final generation = _leaseGeneration;
     final keyboard = _hardwareAttached();
-    final result = await link.request('focus');
-    final external = await keyboard;
-    if (result == null ||
-        serial != _serial ||
-        generation != _leaseGeneration ||
-        epoch != link.epoch ||
-        !ready() ||
-        !link.supports(1) ||
-        !_sameContext(focus, _focusContext())) return;
-    final target = RuangField(result);
-    current = target;
-    if (target.verified) bookmark = target;
-    if (target.state == 'protected' || target.keyboardOnly) bookmark = null;
-    _renewLease(target, focus, generation, serial, epoch);
-    onFocus(target, external);
+    try {
+      final result = await link.request('focus');
+      final external = await keyboard;
+      if (result == null ||
+          serial != _serial ||
+          generation != _leaseGeneration ||
+          epoch != link.epoch ||
+          !ready() ||
+          !link.supports(1) ||
+          !_sameContext(focus, _focusContext())) return;
+      final target = RuangField(result);
+      current = target;
+      if (target.verified) bookmark = target;
+      if (target.state == 'protected' || target.keyboardOnly) bookmark = null;
+      _renewLease(target, focus, generation, serial, epoch);
+      onFocus(target, external);
+    } finally {
+      _clickPending = false;
+    }
   }
 
   Future<bool> _hardwareAttached() async {

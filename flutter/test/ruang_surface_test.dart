@@ -521,6 +521,92 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('narrow capsule scrolls chat controls and favorites without overflow',
+      (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 260));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: RuangLivingCapsule(
+          apps: const [],
+          active: null,
+          keyboard: true,
+          onPick: (_) {},
+          onAction: (_) {},
+          onChord: (_) {},
+          onCompose: () {},
+          onControls: () {},
+          onCaret: (_, __, ___) {},
+          onDock: (_) {},
+          onNewline: () {},
+          onSubmit: () {},
+          onTop: false,
+          favorites: RuangChord.values,
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Paste PC hold entry dispatches the Windows paste chord', (t) async {
+    final chords = <RuangChord>[];
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: RuangLivingCapsule(
+          apps: const [],
+          active: null,
+          keyboard: false,
+          onPick: (_) {},
+          onAction: (_) {},
+          onChord: chords.add,
+          onCompose: () {},
+          onControls: () {},
+          onCaret: (_, __, ___) {},
+          onDock: (_) {},
+          onTop: false,
+        ),
+      ),
+    ));
+    final empty = find.byKey(const Key('ruang-capsule-empty'));
+    final hold = await t.startGesture(t.getCenter(empty));
+    await t.pump(const Duration(milliseconds: 420));
+    await hold.up();
+    await t.tap(find.bySemanticsLabel('Paste PC'));
+    expect(chords, [RuangChord.paste]);
+  });
+
+  testWidgets('unavailable pinned slots expose a removable long press', (t) async {
+    var removed = -1;
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: RuangLivingCapsule(
+          apps: const [],
+          slots: const [
+            RuangAppSlot(index: 0, pin: RuangAppPin(token: 'missing')),
+          ],
+          active: null,
+          keyboard: false,
+          onPick: (_) {},
+          onPin: (_) {},
+          onUnpinSlot: (index) => removed = index,
+          onAction: (_) {},
+          onChord: (_) {},
+          onCompose: () {},
+          onControls: () {},
+          onCaret: (_, __, ___) {},
+          onDock: (_) {},
+          onTop: false,
+        ),
+      ),
+    ));
+    final slot = find.byKey(const ValueKey('ruang-slot-0'));
+    expect(find.bySemanticsLabel('Pinned app 1 unavailable. Hold to remove'),
+        findsOneWidget);
+    await t.longPress(slot);
+    expect(removed, 0);
+  });
+
   testWidgets('capsule hold overlay spans the capsule and preserves core gestures',
       (t) async {
     var selected = <String>[];

@@ -101,6 +101,22 @@ void main() {
     prefs('a').save('pace', 'smooth');
     expect(prefs('a').idleFps, 0);
   });
+
+  test('90 pinned-apps is a per-peer resettable preference', () {
+    final shared = <String, String>{}, peer = <String, String>{};
+    RuangPreferences prefs(String id) => RuangPreferences.forPeer(
+        id,
+        (k) => shared[k] ?? '',
+        (k, v) => shared[k] = v,
+        (id, k) => peer['$id/$k'] ?? '',
+        (id, k, v) => peer['$id/$k'] = v);
+    expect(prefs('a').get('pinned-apps'), isEmpty);
+    prefs('a').save('pinned-apps', '[{"token":"a"}]');
+    prefs('a').reset(globalOnly: true);
+    expect(prefs('a').get('pinned-apps'), '[{"token":"a"}]');
+    prefs('a').reset();
+    expect(prefs('a').get('pinned-apps'), isEmpty);
+  });
   test('90 old hosts and revoked sessions never receive pace commands',
       () async {
     var offered = false, authorized = true;

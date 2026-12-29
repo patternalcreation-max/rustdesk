@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/mobile/ruang/hold_menu.dart';
 import 'package:flutter_hbb/mobile/widgets/ruang_edge.dart';
@@ -148,6 +149,41 @@ void main() {
     );
     expect(safe.dx, 110);
     expect(safe.dy, 134);
+  });
+
+  test('keyboard insets keep the radial wedges above the viewport', () {
+    final center = ruangClampHoldMenuOrigin(
+      const Offset(400, 700),
+      const Size(800, 700),
+      viewInsetsBottom: 240,
+    );
+    expect(center.dy, 350);
+  });
+
+  testWidgets('dead-zone and center accessibility dismiss the overlay', (t) async {
+    var dismissed = 0;
+    await t.pumpWidget(MaterialApp(
+      home: RuangHoldMenu(
+        entries: [entry('one'), entry('two'), entry('three')],
+        onSelect: (_) {},
+        onDismiss: () => dismissed++,
+        child: const SizedBox(width: 300, height: 300),
+      ),
+    ));
+    final origin = t.getCenter(find.byType(SizedBox).last);
+    final hold = await t.startGesture(origin);
+    await t.pump(const Duration(milliseconds: 420));
+    await hold.up();
+    await t.tapAt(origin + const Offset(58, 0));
+    expect(dismissed, 1);
+
+    final second = await t.startGesture(origin);
+    await t.pump(const Duration(milliseconds: 420));
+    await second.up();
+    final center = find.bySemanticsLabel('Dismiss hold menu');
+    expect(center, findsOneWidget);
+    final semantics = t.getSemantics(center);
+    expect(semantics.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
   });
 
   testWidgets('empty-body hold does not claim canvas long press or docking drag',

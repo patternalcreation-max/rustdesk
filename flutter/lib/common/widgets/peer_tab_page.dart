@@ -46,16 +46,20 @@ class _PeerTabPageState extends State<PeerTabPage>
     with SingleTickerProviderStateMixin {
   final List<_TabEntry> entries = [
     _TabEntry(RecentPeersView(
+      key: const ValueKey('peer-tab-recent'),
       menuPadding: _menuPadding(),
     )),
     _TabEntry(FavoritePeersView(
+      key: const ValueKey('peer-tab-favorites'),
       menuPadding: _menuPadding(),
     )),
     _TabEntry(DiscoveredPeersView(
+      key: const ValueKey('peer-tab-discovered'),
       menuPadding: _menuPadding(),
     )),
     _TabEntry(
         AddressBook(
+          key: const ValueKey('peer-tab-address-book'),
           menuPadding: _menuPadding(),
         ),
         ({dynamic hint}) => gFFI.abModel.pullAb(
@@ -63,6 +67,7 @@ class _PeerTabPageState extends State<PeerTabPage>
             quiet: false)),
     _TabEntry(
       MyGroup(
+        key: const ValueKey('peer-tab-group'),
         menuPadding: _menuPadding(),
       ),
       ({dynamic hint}) => gFFI.groupModel.pull(force: hint == null),

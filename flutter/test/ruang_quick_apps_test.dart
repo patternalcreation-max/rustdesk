@@ -397,4 +397,57 @@ void main() {
     expect(bar.pins, isEmpty);
     bar.dispose();
   });
+
+  test('Missing placeholders can be removed and persisted independently', () {
+    var saved = <RuangAppPin>[];
+    final bar = RuangQuickApps(
+      pins: const [RuangAppPin(token: 'missing'), RuangAppPin(token: 'a')],
+      onPinsChanged: (pins) => saved = pins,
+    );
+    bar.populate([a], 'a');
+    expect(bar.hasMissingPins, isTrue);
+    expect(bar.unpinSlot(0), isTrue);
+    expect(bar.pins, [const RuangAppPin(token: 'a')]);
+    expect(saved, [const RuangAppPin(token: 'a')]);
+    expect(bar.hasMissingPins, isFalse);
+    bar.dispose();
+  });
+
+  test('Clear unavailable pins removes only stale stored identities', () {
+    var saved = <RuangAppPin>[];
+    final bar = RuangQuickApps(
+      pins: const [RuangAppPin(token: 'missing'), RuangAppPin(token: 'a')],
+      onPinsChanged: (pins) => saved = pins,
+    );
+    bar.populate([a], 'a');
+    expect(bar.clearMissingPins(), isTrue);
+    expect(bar.pins, [const RuangAppPin(token: 'a')]);
+    expect(saved, [const RuangAppPin(token: 'a')]);
+    bar.dispose();
+  });
+
+  test('Resetting pins clears the active shelf without rewriting storage', () {
+    var writes = 0;
+    final bar = RuangQuickApps(
+      pins: const [RuangAppPin(token: 'a')],
+      onPinsChanged: (_) => writes++,
+    );
+    bar.populate([a], 'a');
+    expect(bar.clearPins(persist: false), isTrue);
+    expect(bar.pins, isEmpty);
+    expect(bar.slots.first.app, same(a));
+    expect(writes, 0);
+    bar.dispose();
+  });
+
+  test('Pending refresh stays frozen until the switch completes', () {
+    final bar = RuangQuickApps();
+    bar.populate([a, b], 'a');
+    expect(bar.begin(a), isTrue);
+    bar.populate([b, c], 'b');
+    expect(bar.slots.map((slot) => slot.app?.token), ['a', 'b', isNull, isNull]);
+    bar.complete(a, false);
+    expect(bar.slots.map((slot) => slot.app?.token), ['b', 'c', isNull, isNull]);
+    bar.dispose();
+  });
 }

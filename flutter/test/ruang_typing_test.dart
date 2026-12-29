@@ -103,6 +103,14 @@ void main() {
       expect(effects, ['readonly']);
     },
   );
+  test('foreground change from the current click does not drop keyboard focus',
+      () async {
+    final click = typing.click();
+    typing.onForegroundChange();
+    answer(0);
+    await click;
+    expect(effects, ['editable']);
+  });
   test(
     'B2 external keyboard and protected field do not trigger typing',
     () async {

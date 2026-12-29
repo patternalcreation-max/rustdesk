@@ -38,6 +38,7 @@ class RuangPreferences {
     'restore-pc': 'Y',
     'motion': 'auto',
     'pace': 'adaptive',
+    'pinned-apps': '',
     'idle-cover': '0',
     'live-apps': 'Y',
     'chat-Codex': 'Y',

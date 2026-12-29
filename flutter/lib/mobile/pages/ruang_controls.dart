@@ -348,6 +348,20 @@ extension _RuangControls on _RemotePageState {
                                           quickApps: _quick,
                                           canUse: () => _link.supports(2),
                                           label: l),
+                                      if (_quick.hasMissingPins)
+                                        ListTile(
+                                          key: const ValueKey(
+                                              'ruang-more-clear-missing-pins'),
+                                          leading: const Icon(
+                                              Icons.remove_circle_outline),
+                                          title: Text(l(
+                                              'Clear unavailable pins',
+                                              'Hapus sematan yang tidak tersedia')),
+                                          onTap: () {
+                                            _quick.clearMissingPins();
+                                            update(() {});
+                                          },
+                                        ),
                                       tool(
                                           Icons.desktop_windows_rounded,
                                           l('Displays', 'Monitor'),
@@ -819,8 +833,13 @@ extension _RuangControls on _RemotePageState {
                                                           'iPad dan PC ini')))
                                                 ]));
                                     if (ctx.mounted && reset != null)
-                                      refresh(() => _prefs.reset(
-                                          globalOnly: reset == 'global'));
+                                      refresh(() {
+                                        final globalOnly = reset == 'global';
+                                        _prefs.reset(globalOnly: globalOnly);
+                                        if (!globalOnly) {
+                                          _quick.clearPins(persist: false);
+                                        }
+                                      });
                                   },
                                   child: Text(l('Reset iPad defaults',
                                       'Kembalikan pengaturan awal iPad'))),

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../widgets/ruang_edge.dart' show RuangAction;
 
@@ -12,10 +14,14 @@ Offset ruangClampHoldMenuOrigin(
   Offset origin,
   Size overlaySize, {
   EdgeInsets safePadding = EdgeInsets.zero,
+  double viewInsetsBottom = 0,
   double radius = 88,
   double wedgeSize = 44,
 }) {
   final clearance = radius + wedgeSize / 2;
+  safePadding = safePadding.copyWith(
+    bottom: safePadding.bottom + viewInsetsBottom,
+  );
 
   double clampAxis(double value, double min, double max) {
     if (max < min) return (min + max) / 2;
@@ -108,10 +114,10 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   int? _pointer;
   Offset? _origin;
   Offset? _menuOrigin;
-  Offset? _menuCenter;
   bool _open = false;
   bool _moved = false;
   OverlayEntry? _overlay;
+  ValueNotifier<bool>? _overlayActive;
 
   @override
   void dispose() {
@@ -127,7 +133,6 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
     _pointer = null;
     _origin = null;
     _menuOrigin = null;
-    _menuCenter = null;
     _moved = false;
   }
 
@@ -142,12 +147,15 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
       if (box is! RenderBox || !box.attached) return;
       _menuOrigin = box.localToGlobal(_origin!);
       setState(() => _open = true);
+      final overlayActive = ValueNotifier(true);
+      _overlayActive = overlayActive;
       _overlay = OverlayEntry(
-        builder: (_) => _RuangRadialMenu(
+        builder: (_) => _RuangOverlayBlocker(
+          active: overlayActive,
+          child: _RuangRadialMenu(
           entries: widget.entries,
           origin: _menuOrigin!,
-          onCenterResolved: (center) => _menuCenter = center,
-          onOverlayPointerUp: (position) {
+          onOverlayPointerUp: (position, shouldDismiss) {
             if (_menuOrigin == null) return;
             if (_pointer != null) {
               _pointer = null;
@@ -157,9 +165,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
               }
               return;
             }
-            final distance =
-                (position - (_menuCenter ?? _menuOrigin!)).distance;
-            if (distance < 66 || distance > 116) {
+            if (shouldDismiss) {
               _close();
               widget.onDismiss();
             }
@@ -176,6 +182,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
             _close();
             widget.onDismiss();
           },
+          ),
         ),
       );
       final overlay = Overlay.maybeOf(context, rootOverlay: true);
@@ -226,13 +233,19 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   void _close() {
     _timer?.cancel();
     _timer = null;
-    _overlay?.remove();
+    final overlay = _overlay;
     _overlay = null;
-    if (mounted && _open) setState(() => _open = false);
+    _overlayActive?.value = false;
+    _overlayActive = null;
+    if (mounted && _open) {
+      setState(() => _open = false);
+      overlay?.markNeedsBuild();
+    }
+    overlay?.remove();
+    overlay?.dispose();
     _pointer = null;
     _origin = null;
     _menuOrigin = null;
-    _menuCenter = null;
     _moved = false;
   }
 
@@ -255,11 +268,61 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   }
 }
 
+class _RuangOverlayBlocker extends SingleChildRenderObjectWidget {
+  const _RuangOverlayBlocker({
+    required this.active,
+    required super.child,
+  });
+
+  final ValueListenable<bool> active;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderRuangOverlayBlocker(active);
+
+  @override
+  void updateRenderObject(
+      BuildContext context, _RenderRuangOverlayBlocker renderObject) {
+    renderObject.active = active;
+  }
+}
+
+class _RenderRuangOverlayBlocker extends RenderProxyBox {
+  _RenderRuangOverlayBlocker(this._active) {
+    _active.addListener(_changed);
+  }
+
+  ValueListenable<bool> _active;
+
+  ValueListenable<bool> get active => _active;
+
+  set active(ValueListenable<bool> value) {
+    if (identical(value, _active)) return;
+    _active.removeListener(_changed);
+    _active = value;
+    _active.addListener(_changed);
+    markNeedsPaint();
+  }
+
+  void _changed() => markNeedsPaint();
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!_active.value) return false;
+    return super.hitTest(result, position: position);
+  }
+
+  @override
+  void detach() {
+    _active.removeListener(_changed);
+    super.detach();
+  }
+}
+
 class _RuangRadialMenu extends StatelessWidget {
   const _RuangRadialMenu({
     required this.entries,
     required this.origin,
-    required this.onCenterResolved,
     required this.onOverlayPointerUp,
     required this.onSelect,
     required this.onDismiss,
@@ -267,8 +330,7 @@ class _RuangRadialMenu extends StatelessWidget {
 
   final List<RuangHoldMenuEntry> entries;
   final Offset origin;
-  final ValueChanged<Offset> onCenterResolved;
-  final ValueChanged<Offset> onOverlayPointerUp;
+  final void Function(Offset position, bool shouldDismiss) onOverlayPointerUp;
   final ValueChanged<RuangHoldMenuEntry> onSelect;
   final VoidCallback onDismiss;
 
@@ -280,14 +342,29 @@ class _RuangRadialMenu extends StatelessWidget {
       origin,
       MediaQuery.sizeOf(context),
       safePadding: MediaQuery.paddingOf(context),
+      viewInsetsBottom: MediaQuery.viewInsetsOf(context).bottom,
     );
-    onCenterResolved(center);
     return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerUp: (event) => onOverlayPointerUp(event.position),
+      behavior: HitTestBehavior.deferToChild,
+      onPointerUp: (event) {
+        final distance = (event.position - center).distance;
+        final wedgeIndex = _wedgeAt(event.position, center, count, radius);
+        final wedge = wedgeIndex == null ? null : entries[wedgeIndex];
+        onOverlayPointerUp(
+          event.position,
+          distance < 66 || distance > 116 || wedge == null || !wedge.enabled,
+        );
+      },
       child: Stack(
         fit: StackFit.expand,
         children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: null,
+              child: const SizedBox.expand(),
+            ),
+          ),
           Positioned(
             left: center.dx - 33,
             top: center.dy - 33,
@@ -295,6 +372,7 @@ class _RuangRadialMenu extends StatelessWidget {
             height: 66,
             child: Semantics(
               button: true,
+              onTap: onDismiss,
               label: 'Dismiss hold menu',
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -312,6 +390,19 @@ class _RuangRadialMenu extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  int? _wedgeAt(Offset position, Offset center, int count, double radius) {
+    for (var index = 0; index < count; index++) {
+      final angle = -math.pi / 2 + (index + .5) * 2 * math.pi / count;
+      final wedgeCenter = Offset(
+        center.dx + math.cos(angle) * radius,
+        center.dy + math.sin(angle) * radius,
+      );
+      if (Rect.fromCenter(center: wedgeCenter, width: 44, height: 44)
+          .contains(position)) return index;
+    }
+    return null;
   }
 
   Widget _wedge(
@@ -334,11 +425,11 @@ class _RuangRadialMenu extends StatelessWidget {
       width: 44,
       height: 44,
       child: GestureDetector(
-        onTap: () => onSelect(entry),
+        onTap: entry.enabled ? () => onSelect(entry) : null,
         child: Semantics(
           container: true,
           excludeSemantics: true,
-          button: true,
+          button: entry.enabled,
           enabled: entry.enabled,
           label: entry.label,
           child: DecoratedBox(

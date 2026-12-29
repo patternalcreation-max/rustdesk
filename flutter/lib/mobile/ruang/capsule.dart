@@ -58,6 +58,7 @@ class RuangLivingCapsule extends StatefulWidget {
       this.chatIdentity,
       this.onNewline,
       this.onPin,
+      this.onUnpinSlot,
       this.onCopy,
       this.onSnip,
       this.idle,
@@ -83,6 +84,7 @@ class RuangLivingCapsule extends StatefulWidget {
   final List<RuangChord> favorites;
   final ValueChanged<RuangApp> onPick;
   final ValueChanged<RuangApp>? onPin;
+  final ValueChanged<int>? onUnpinSlot;
   final ValueChanged<RuangAction> onAction;
   final ValueChanged<RuangChord> onChord;
   final VoidCallback onCompose, onControls;
@@ -162,6 +164,8 @@ class _LivingState extends State<RuangLivingCapsule> {
         w.onSnip?.call();
       case 'copy-pad':
         w.onCopy?.call();
+      case 'paste-pc':
+        if (w.canType) w.onChord(RuangChord.paste);
       case 'more':
         w.onControls();
       default:
@@ -300,12 +304,19 @@ class _LivingState extends State<RuangLivingCapsule> {
             width: 52,
             height: 44,
             child: Semantics(
-                button: true,
+                button: slot.isPlaceholder && w.onUnpinSlot != null,
+                enabled: slot.isPlaceholder && w.onUnpinSlot != null,
                 label: slot.isPlaceholder
-                    ? 'Pinned app ${slot.index + 1} unavailable'
+                    ? (w.onUnpinSlot == null
+                        ? 'Pinned app ${slot.index + 1} unavailable'
+                        : 'Pinned app ${slot.index + 1} unavailable. Hold to remove')
                     : 'Empty app slot ${slot.index + 1}',
-                child: const Icon(Icons.desktop_windows_outlined,
-                    color: Colors.grey)));
+                child: InkWell(
+                    onLongPress: slot.isPlaceholder && w.onUnpinSlot != null
+                        ? () => w.onUnpinSlot!(slot.index)
+                        : null,
+                    child: const Icon(Icons.desktop_windows_outlined,
+                        color: Colors.grey))));
       }
       return SizedBox(
           key: ValueKey('ruang-slot-${slot.index}'),
@@ -360,9 +371,6 @@ class _LivingState extends State<RuangLivingCapsule> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 5, vertical: 4),
                           child: LayoutBuilder(builder: (context, box) {
-                            final width = box.maxWidth.isFinite
-                                ? box.maxWidth.clamp(640.0, 760.0)
-                                : 760.0;
                             final accessory = RuangTypingAccessoryBar(
                                 onCaret: w.onCaret, onChord: w.onChord);
                             final background = RuangHoldMenu(
@@ -412,10 +420,14 @@ class _LivingState extends State<RuangLivingCapsule> {
                             ]);
                             final row = SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
-                                child: SizedBox(
-                                    width: width,
+                                child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      minWidth: box.maxWidth.isFinite
+                                          ? box.maxWidth
+                                          : 0,
+                                    ),
                                     child: Row(
-                                        mainAxisSize: MainAxisSize.max,
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
                                           if (w.canApps)
                                             _button(
@@ -433,7 +445,7 @@ class _LivingState extends State<RuangLivingCapsule> {
                                                   width: 48,
                                                   height: 52,
                                                   child: background)),
-                                          const Spacer(),
+                                          const SizedBox(width: 28),
                                           core,
                                         ])));
                             return row;
