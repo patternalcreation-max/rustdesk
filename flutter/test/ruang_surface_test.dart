@@ -31,6 +31,9 @@ void main() {
     var autoKeyboard = true;
     var preview = false;
     var keyboardVisible = false;
+    var editorMounted = true;
+    var retryAllowed = true;
+    final postFrame = <void Function()>[];
     final local = RuangField({
       'token': 'window',
       'field': 'editor',
@@ -55,8 +58,15 @@ void main() {
                 )) {
                   // A hidden iPad keyboard still receives a fresh request on a
                   // repeated local tap.
-                  keyboardVisible = true;
-                  requests++;
+                  ruangRequestKeyboard<String>(
+                    currentState: () => editorMounted ? 'editor' : null,
+                    request: (_) {
+                      keyboardVisible = true;
+                      requests++;
+                    },
+                    postFrame: postFrame.add,
+                    canRetry: () => retryAllowed,
+                  );
                 }
               },
               child: const SizedBox.expand(),
@@ -72,27 +82,46 @@ void main() {
     expect(requests, 2);
     expect(keyboardVisible, isTrue);
 
-    external = true;
+    editorMounted = false;
     await t.pumpWidget(scene(local));
     await t.tap(find.byKey(const Key('ruang-field-tap')));
     expect(requests, 2);
+    expect(postFrame, hasLength(1));
+    editorMounted = true;
+    postFrame.removeAt(0)();
+    expect(requests, 3);
+
+    editorMounted = false;
+    retryAllowed = false;
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(postFrame, hasLength(1));
+    postFrame.removeAt(0)();
+    expect(requests, 3);
+    editorMounted = true;
+    retryAllowed = true;
+
+    external = true;
+    await t.pumpWidget(scene(local));
+    await t.tap(find.byKey(const Key('ruang-field-tap')));
+    expect(requests, 3);
 
     external = false;
     preview = true;
     await t.pumpWidget(scene(local));
     await t.tap(find.byKey(const Key('ruang-field-tap')));
-    expect(requests, 2);
+    expect(requests, 3);
 
     preview = false;
     autoKeyboard = false;
     await t.pumpWidget(scene(local));
     await t.tap(find.byKey(const Key('ruang-field-tap')));
-    expect(requests, 2);
+    expect(requests, 3);
 
     autoKeyboard = true;
     await t.pumpWidget(scene(protected));
     await t.tap(find.byKey(const Key('ruang-field-tap')));
-    expect(requests, 2);
+    expect(requests, 3);
   });
 
   testWidgets('Stage waits for a late receipt within the link timeout', (t) async {

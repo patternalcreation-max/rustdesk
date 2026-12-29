@@ -229,25 +229,53 @@ void main() {
     expect(await afterDismiss, isFalse);
     expect(await typing.stillFocused(typing.current), isFalse);
   });
+  test('invalidation-only races reject stale focus responses', () async {
+    final click = typing.click();
+    answer(0);
+    await click;
+    final field = typing.current!;
+
+    typing.invalidateLease();
+    final check = typing.stillFocused(field);
+    expect(sent, hasLength(2));
+    typing.invalidateLease();
+    answer(1);
+    expect(await check, isFalse);
+
+    final fresh = typing.stillFocused(field);
+    expect(sent, hasLength(3));
+    answer(2);
+    expect(await fresh, isTrue);
+
+    typing.invalidateLease();
+    final nextClick = typing.click();
+    expect(sent, hasLength(4));
+    typing.invalidateLease();
+    answer(3);
+    await nextClick;
+    expect(effects, hasLength(1));
+  });
   test('explicit boundary invalidation drops only the verified lease',
       () async {
     final click = typing.click();
     answer(0);
     await click;
     final field = typing.current!;
-    for (final boundary in [
-      'app activation',
-      'foreground change',
-      'navigation suspension',
-      'access block',
-      'link epoch change',
-      'display change',
-    ]) {
-      typing.invalidateLease();
+    final boundaries = <(String, void Function())>[
+      ('app activation', typing.onAppActivation),
+      ('foreground change', typing.onForegroundChange),
+      ('front-window change', typing.onFrontWindowChange),
+      ('navigation suspension', typing.onNavigationSuspension),
+      ('access block', typing.onAccessBlock),
+      ('link epoch change', typing.onLinkEpochChange),
+      ('display change', typing.onDisplayChange),
+    ];
+    for (final (label, invalidate) in boundaries) {
+      invalidate();
       final check = typing.stillFocused(field);
-      expect(sent.length, greaterThan(1), reason: boundary);
+      expect(sent.length, greaterThan(1), reason: label);
       answer(sent.length - 1);
-      expect(await check, isTrue, reason: boundary);
+      expect(await check, isTrue, reason: label);
     }
     expect(typing.current, same(field));
   });

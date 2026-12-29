@@ -60,7 +60,7 @@ extension _RuangBarSession on _RemotePageState {
     if (!mounted || !_room || !_link.canFront) return;
     final valid = epoch == _link.epoch && reply?['ok'] == true;
     if (valid && reply?['changed'] == true) {
-      _typing.invalidateLease();
+      _typing.onFrontWindowChange();
       _frontDirty = true;
     }
     _frontRetry = Timer(Duration(milliseconds: valid ? 60 : 2500), _listenFront);
@@ -96,7 +96,9 @@ extension _RuangBarSession on _RemotePageState {
           break;
         }
       }
-      if (front != _quick.active) _typing.invalidateLease();
+      if (front != _quick.active) {
+        _typing.onForegroundChange();
+      }
       _canResize = reply['layoutAllowed'] == true &&
           (reply['arranged'] != true || _appFit.enabled);
       _quick.populate(
@@ -192,7 +194,7 @@ extension _RuangBarSession on _RemotePageState {
         !_quick.begin(app)) {
       return;
     }
-    _typing.invalidateLease();
+    _typing.onAppActivation();
     _nav.suspendForAppSwitch();
     final epoch = _link.epoch, input = _nav.inputEpoch;
     bool valid() =>

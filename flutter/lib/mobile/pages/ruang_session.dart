@@ -145,7 +145,7 @@ extension _RuangSession on _RemotePageState {
       present: _showFittedWindow,
       onFailure: _fitUnavailable,
       onForeground: (token) {
-        _typing.invalidateLease();
+        _typing.onForegroundChange();
         _quick.foreground(token);
       },
     );
@@ -286,23 +286,23 @@ extension _RuangSession on _RemotePageState {
     final display = gFFI.ffiModel.pi.currentDisplay;
     if (_roomDisplay != display) {
       _roomDisplay = display;
-      _typing.invalidateLease();
+      _typing.onDisplayChange();
     }
     if (_png.hasImage && !_png.available) _png.clear();
     final previous = _roomSnapshot;
     final next = _roomSnapshot = _snapshotRoom();
     if (previous.losesAccess(next)) {
-      _typing.invalidateLease();
+      _typing.onAccessBlock();
       _invalidateRoom();
     } else if (previous.geometry != next.geometry) {
-      _typing.invalidateLease();
+      _typing.onDisplayChange();
       _invalidateRoom(geometryOnly: true);
     }
   }
 
   void _suspendNavigation() {
     if (!_room) return;
-    _typing.invalidateLease();
+    _typing.onNavigationSuspension();
     _glide.stop();
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
@@ -313,7 +313,7 @@ extension _RuangSession on _RemotePageState {
   }
 
   void _invalidateRoom({bool geometryOnly = false}) {
-    _typing.invalidateLease();
+    _typing.onLinkEpochChange();
     _clearReturn();
     _png.clear();
     _quick.clear();
@@ -326,7 +326,7 @@ extension _RuangSession on _RemotePageState {
     _suspendNavigation();
     _typing.cancel(clear: true);
     _link.invalidate();
-    _typing.invalidateLease();
+    _typing.onLinkEpochChange();
     _meter.reset();
     _resumeDelayed = false;
     _frontDirty = false;
@@ -377,7 +377,7 @@ extension _RuangSession on _RemotePageState {
       _closeLocal?.call();
       _materials.stop();
       _link.invalidate();
-      _typing.invalidateLease();
+      _typing.onLinkEpochChange();
       _afterPresentation = null;
       _nav.clearPreviews();
       _typing.cancel(clear: true);
@@ -513,16 +513,13 @@ extension _RuangSession on _RemotePageState {
     });
     // Request the actual text input connection, including on repeated taps
     // when the node has focus but iPadOS dismissed its keyboard.
-    final state = _roomEditor.currentState;
-    if (state != null) {
-      state.requestKeyboard();
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_room && _showEdit && _allowed && !_roomBlocked) {
-          _roomEditor.currentState?.requestKeyboard();
-        }
-      });
-    }
+    ruangRequestKeyboard<EditableTextState>(
+      currentState: () => _roomEditor.currentState,
+      request: (state) => state.requestKeyboard(),
+      postFrame: (callback) =>
+          WidgetsBinding.instance.addPostFrameCallback((_) => callback()),
+      canRetry: () => _room && _showEdit && _allowed && !_roomBlocked,
+    );
   }
 
   void _hideRoomKeyboard() {
@@ -1135,7 +1132,7 @@ void _clearReturn() {
   Future<int?> _activateApp(String token, {int? display}) async {
     // An activation changes the host foreground and may move to another
     // monitor. Any verified field lease must be rechecked afterwards.
-    _typing.invalidateLease();
+    _typing.onAppActivation();
     final epoch = _nav.inputEpoch;
     final generation = _link.epoch;
     final current = gFFI.ffiModel.pi.currentDisplay;
@@ -1196,7 +1193,7 @@ void _clearReturn() {
         if (valid() && !fromShelf) _nav.openApps();
         return null;
       }
-      _typing.invalidateLease();
+      _typing.onForegroundChange();
       _quick.foreground(token);
     } else if (fit) {
       _afterPresentation = (index) {

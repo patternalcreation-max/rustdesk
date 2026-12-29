@@ -359,6 +359,27 @@ bool ruangShouldShowKeyboard({
 }) =>
     autoKeyboard && !external && !previewActive && field.canShowKeyboard;
 
+/// Shared seam for the session keyboard presentation path. The generic state
+/// type keeps this helper testable without constructing a platform editor.
+void ruangRequestKeyboard<T>({
+  required T? Function() currentState,
+  required void Function(T state) request,
+  required void Function(void Function()) postFrame,
+  required bool Function() canRetry,
+}) {
+  final state = currentState();
+  if (state != null) {
+    request(state);
+  } else {
+    postFrame(() {
+      if (canRetry()) {
+        final retry = currentState();
+        if (retry != null) request(retry);
+      }
+    });
+  }
+}
+
 /// A click may launch an async UIA probe. Only the latest deliberate click
 /// can affect the on-screen keyboard, even if iOS returns hardware state late.
 class RuangTyping {
@@ -430,6 +451,14 @@ class RuangTyping {
     _lease = null;
   }
 
+  void onAppActivation() => invalidateLease();
+  void onForegroundChange() => invalidateLease();
+  void onFrontWindowChange() => invalidateLease();
+  void onNavigationSuspension() => invalidateLease();
+  void onAccessBlock() => invalidateLease();
+  void onLinkEpochChange() => invalidateLease();
+  void onDisplayChange() => invalidateLease();
+
   int _now() {
     final value = nowMicros?.call() ?? _clock.elapsedMicroseconds;
     // Production uses Stopwatch, and the test hook is expected to be
@@ -491,6 +520,7 @@ class RuangTyping {
     final external = await keyboard;
     if (result == null ||
         serial != _serial ||
+        generation != _leaseGeneration ||
         epoch != link.epoch ||
         !ready() ||
         !link.supports(1) ||
@@ -525,6 +555,7 @@ class RuangTyping {
     final result = await link.request('focus', {'field': previous.field});
     if (result == null ||
         serial != _serial ||
+        generation != _leaseGeneration ||
         epoch != link.epoch ||
         !link.supports(1) ||
         !_sameContext(focus, _focusContext()) ||
