@@ -234,6 +234,29 @@ class _LivingState extends State<RuangLivingCapsule> {
               icon: Icons.more_horiz_rounded,
               action: RuangAction.controls),
         ];
+    final keys = <Widget>[
+      if (!w.keyboard)
+        InkWell(
+            onTap: w.canType ? () => w.onChord(RuangChord.esc) : null,
+            child: const SizedBox.square(
+                dimension: 44, child: Center(child: Text('Esc')))),
+      _button(l('Undo', 'Urungkan'), Icons.undo_rounded,
+          w.canType ? () => w.onChord(RuangChord.undo) : null),
+    ];
+    final favorites = <Widget>[
+      if (w.keyboard)
+        for (final k in w.favorites.where((e) => !const {
+              RuangChord.esc,
+              RuangChord.tab,
+              RuangChord.undo,
+              RuangChord.copy,
+              RuangChord.paste
+            }.contains(e)))
+          InkWell(
+              onTap: () => w.onChord(k),
+              child: Padding(
+                  padding: const EdgeInsets.all(12), child: Text(k.title))),
+    ];
 
     Widget tile(RuangApp app) {
       final selected = app.token == w.active;
@@ -360,6 +383,7 @@ class _LivingState extends State<RuangLivingCapsule> {
                                       ]);
                             final core =
                                 Row(mainAxisSize: MainAxisSize.min, children: [
+                              if (w.showKeys) ...keys,
                               _button(
                                   l('Compose', 'Tulis'),
                                   Icons.edit_note_rounded,
@@ -387,8 +411,9 @@ class _LivingState extends State<RuangLivingCapsule> {
                                   Icons.more_horiz_rounded, w.onControls,
                                   hold: () =>
                                       surface.show(SurfaceMode.reading)),
+                              ...favorites,
                             ]);
-                            return SingleChildScrollView(
+                            final row = SingleChildScrollView(
                                 scrollDirection: Axis.horizontal,
                                 child: SizedBox(
                                     width: width,
@@ -404,15 +429,17 @@ class _LivingState extends State<RuangLivingCapsule> {
                                           seal,
                                           center,
                                           const SizedBox(width: 28),
-                                          SizedBox(
+                                          KeyedSubtree(
                                               key: const Key(
                                                   'ruang-capsule-empty'),
-                                              width: 48,
-                                              height: 52,
-                                              child: background),
+                                              child: SizedBox(
+                                                  width: 48,
+                                                  height: 52,
+                                                  child: background)),
                                           const Spacer(),
                                           core,
                                         ])));
+                            return row;
                           })));
               return Listener(
                   behavior: HitTestBehavior.opaque,

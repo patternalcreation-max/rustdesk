@@ -10,6 +10,9 @@ import 'package:flutter_hbb/mobile/ruang/surface.dart';
 import 'package:flutter_hbb/mobile/ruang/capsule.dart';
 import 'package:flutter_hbb/mobile/ruang/canvas.dart';
 import 'package:flutter_hbb/mobile/ruang/composer.dart';
+import 'package:flutter_hbb/mobile/ruang/hold_menu.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_quick_apps.dart';
+import 'package:flutter_hbb/mobile/widgets/ruang_edge.dart';
 
 void main() {
   test('only a session or access change discards an unsent draft', () {
@@ -319,6 +322,8 @@ void main() {
     await t.binding.setSurfaceSize(const Size(834, 700));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(scene(false));
+    expect(find.byIcon(Icons.undo_rounded), findsOneWidget);
+    expect(find.text('Esc'), findsOneWidget);
     final live = t.widget<InkWell>(find.byKey(const Key('ruang-live')));
     expect(
         live.overlayColor?.resolve(<WidgetState>{WidgetState.pressed}),
@@ -379,4 +384,79 @@ void main() {
     expect(find.bySemanticsLabel('Browser'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets('capsule hold overlay spans the capsule and preserves core gestures',
+      (t) async {
+    var selected = <String>[];
+    var pins = 0;
+    await t.binding.setSurfaceSize(const Size(834, 700));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final apps = const [
+      RuangApp(token: 'a', label: 'Codex', display: 0),
+      RuangApp(token: 'b', label: 'Browser', display: 0),
+    ];
+    await t.pumpWidget(MaterialApp(
+      home: Material(
+        child: Center(
+          child: RuangLivingCapsule(
+            apps: apps,
+            slots: const [
+              RuangAppSlot(index: 0, app: RuangApp(token: 'a', label: 'Codex', display: 0)),
+              RuangAppSlot(index: 1, pin: RuangAppPin(token: 'missing')),
+              RuangAppSlot(index: 2, app: RuangApp(token: 'b', label: 'Browser', display: 0)),
+              RuangAppSlot(index: 3),
+            ],
+            active: 'a',
+            pendingToken: 'b',
+            keyboard: false,
+            holdEntries: const [
+              RuangHoldMenuEntry(
+                id: 'copy-pc', label: 'Copy PC', icon: Icons.copy_rounded,
+                action: RuangAction.copyToPad,
+              ),
+              RuangHoldMenuEntry(
+                id: 'disabled', label: 'Disabled', icon: Icons.block,
+                action: RuangAction.controls, enabled: false,
+              ),
+            ],
+            onHoldAction: (entry) => selected.add(entry.id),
+            onPick: (_) {},
+            onAction: (_) {},
+            onChord: (_) {},
+            onCompose: () {},
+            onControls: () {},
+            onCaret: (_, __, ___) {},
+            onDock: (_) {},
+            onPin: (_) => pins++,
+            onTop: false,
+          ),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    for (var i = 0; i < 4; i++) {
+      expect(find.byKey(ValueKey('ruang-slot-$i')), findsOneWidget);
+    }
+    expect(find.bySemanticsLabel('Pinned app 2 unavailable'), findsOneWidget);
+    expect(find.byKey(const ValueKey('ruang-pending-b')), findsOneWidget);
+
+    final empty = find.byKey(const Key('ruang-capsule-empty'));
+    final origin = t.getCenter(empty);
+    final hold = await t.startGesture(origin);
+    await t.pump(const Duration(milliseconds: 420));
+    await hold.up();
+    expect(find.bySemanticsLabel('Copy PC'), findsOneWidget);
+    expect(find.bySemanticsLabel('Disabled'), findsOneWidget);
+    expect(find.byIcon(Icons.block), findsOneWidget);
+    expect(t.getSize(find.bySemanticsLabel('Copy PC')), const Size(44, 44));
+    await t.tap(find.bySemanticsLabel('Copy PC'));
+    expect(selected, ['copy-pc']);
+
+    await t.longPress(find.byKey(const ValueKey('ruang-app-a')));
+    expect(pins, 1);
+    expect(find.bySemanticsLabel('Copy PC'), findsNothing);
+
+    expect(t.takeException(), isNull);
+  });
+
 }

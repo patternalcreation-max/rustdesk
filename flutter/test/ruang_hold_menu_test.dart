@@ -62,16 +62,26 @@ void main() {
     await hold.up();
     await t.tapAt(box);
     expect(dismissed, 1);
-    final hold2 = await t.startGesture(box);
+    expect(selected, isEmpty);
+  });
+
+  testWidgets('outside tap dismisses a held radial menu', (t) async {
+    var dismissed = 0;
+    await t.pumpWidget(MaterialApp(
+      home: RuangHoldMenu(
+        entries: [entry('one'), entry('two')],
+        onSelect: (_) {},
+        onDismiss: () => dismissed++,
+        child: const SizedBox(width: 300, height: 300),
+      ),
+    ));
+    final box = testerCenter(t, find.byType(SizedBox).last);
+    final hold = await t.startGesture(box);
     await t.pump(const Duration(milliseconds: 420));
-    await hold2.moveTo(box + const Offset(150, 0));
-    await hold2.up();
-    expect(dismissed, 2);
-    final hold3 = await t.startGesture(box);
-    await t.pump(const Duration(milliseconds: 420));
-    await hold3.up();
-    await t.tap(find.bySemanticsLabel('one'));
-    expect(selected, ['one']);
+    await hold.up();
+    expect(find.bySemanticsLabel('one'), findsOneWidget);
+    await t.tapAt(box + const Offset(150, 0));
+    expect(dismissed, 1);
   });
 
   testWidgets('disabled entries expose explicit semantics and do not dispatch',
@@ -92,6 +102,42 @@ void main() {
     await hold.moveTo(center + const Offset(0, -88));
     await hold.up();
     expect(selected, 0);
+  });
+
+  testWidgets('empty-body hold does not claim canvas long press or docking drag',
+      (t) async {
+    var canvasLongPress = 0, dock = 0;
+    await t.pumpWidget(MaterialApp(
+      home: SizedBox(
+        width: 300,
+        height: 300,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: () => canvasLongPress++,
+          onVerticalDragEnd: (_) => dock++,
+          child: Stack(
+            children: [
+            Align(
+              alignment: Alignment.center,
+              child: RuangHoldMenu(
+                entries: [entry('one')],
+                onSelect: (_) {},
+                onDismiss: () {},
+                child: const SizedBox(width: 48, height: 52),
+              ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ));
+    final target = t.getCenter(find.byType(SizedBox).last);
+    await t.dragFrom(target, const Offset(0, -120));
+    await t.pump();
+    expect(dock, 1);
+    await t.longPressAt(const Offset(16, 16));
+    expect(canvasLongPress, 1);
+    expect(find.bySemanticsLabel('one'), findsNothing);
   });
 }
 

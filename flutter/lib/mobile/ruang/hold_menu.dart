@@ -53,12 +53,16 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   Timer? _timer;
   int? _pointer;
   Offset? _origin;
+  Offset? _menuOrigin;
   bool _open = false;
   bool _moved = false;
+  OverlayEntry? _overlay;
 
   @override
   void dispose() {
     _cancel();
+    _overlay?.remove();
+    _overlay = null;
     super.dispose();
   }
 
@@ -67,6 +71,7 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
     _timer = null;
     _pointer = null;
     _origin = null;
+    _menuOrigin = null;
     _moved = false;
   }
 
@@ -77,7 +82,51 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
     _moved = false;
     _timer = Timer(widget.holdDuration, () {
       if (!mounted || _pointer == null || _moved || _origin == null) return;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.attached) return;
+      _menuOrigin = box.localToGlobal(_origin!);
       setState(() => _open = true);
+      _overlay = OverlayEntry(
+        builder: (_) => _RuangRadialMenu(
+          entries: widget.entries,
+          origin: _menuOrigin!,
+          onOverlayPointerUp: (position) {
+            if (_menuOrigin == null) return;
+            if (_pointer != null) {
+              _pointer = null;
+              if ((position - _menuOrigin!).distance > widget.cancelDistance) {
+                _close();
+                widget.onDismiss();
+              }
+              return;
+            }
+            final distance = (position - _menuOrigin!).distance;
+            if (distance < 66 || distance > 116) {
+              _close();
+              widget.onDismiss();
+            }
+          },
+          onSelect: (entry) {
+            _close();
+            if (entry.enabled) {
+              widget.onSelect(entry);
+            } else {
+              widget.onDismiss();
+            }
+          },
+          onDismiss: () {
+            _close();
+            widget.onDismiss();
+          },
+        ),
+      );
+      final overlay = Overlay.maybeOf(context, rootOverlay: true);
+      if (overlay == null) {
+        _close();
+        widget.onDismiss();
+      } else {
+        overlay.insert(_overlay!);
+      }
     });
   }
 
@@ -119,9 +168,12 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
   void _close() {
     _timer?.cancel();
     _timer = null;
+    _overlay?.remove();
+    _overlay = null;
     if (mounted && _open) setState(() => _open = false);
     _pointer = null;
     _origin = null;
+    _menuOrigin = null;
     _moved = false;
   }
 
@@ -138,25 +190,6 @@ class _RuangHoldMenuState extends State<RuangHoldMenu> {
         fit: StackFit.passthrough,
         children: [
           content,
-          if (_open && _origin != null)
-            Positioned.fill(
-              child: _RuangRadialMenu(
-                entries: widget.entries,
-                origin: _origin!,
-                onSelect: (entry) {
-                  _close();
-                  if (entry.enabled) {
-                    widget.onSelect(entry);
-                  } else {
-                    widget.onDismiss();
-                  }
-                },
-                onDismiss: () {
-                  _close();
-                  widget.onDismiss();
-                },
-              ),
-            ),
         ],
       ),
     );
@@ -167,12 +200,14 @@ class _RuangRadialMenu extends StatelessWidget {
   const _RuangRadialMenu({
     required this.entries,
     required this.origin,
+    required this.onOverlayPointerUp,
     required this.onSelect,
     required this.onDismiss,
   });
 
   final List<RuangHoldMenuEntry> entries;
   final Offset origin;
+  final ValueChanged<Offset> onOverlayPointerUp;
   final ValueChanged<RuangHoldMenuEntry> onSelect;
   final VoidCallback onDismiss;
 
@@ -180,20 +215,17 @@ class _RuangRadialMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final count = entries.length;
     final radius = 88.0;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: onDismiss,
-        ),
-        Positioned(
-          left: origin.dx - 33,
-          top: origin.dy - 33,
-          width: 66,
-          height: 66,
-          child: GestureDetector(
-            onTap: onDismiss,
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerUp: (event) => onOverlayPointerUp(event.position),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: origin.dx - 33,
+            top: origin.dy - 33,
+            width: 66,
+            height: 66,
             child: Semantics(
               button: true,
               label: 'Dismiss hold menu',
@@ -208,10 +240,10 @@ class _RuangRadialMenu extends StatelessWidget {
               ),
             ),
           ),
-        ),
-        for (var index = 0; index < count; index++)
-          _wedge(context, entries[index], index, count, radius),
-      ],
+          for (var index = 0; index < count; index++)
+            _wedge(context, entries[index], index, count, radius),
+        ],
+      ),
     );
   }
 
